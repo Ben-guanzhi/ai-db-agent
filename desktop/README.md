@@ -75,10 +75,22 @@ UPX_PACK=1 BUNDLE_ENGINE=1 ./scripts/build-installer.sh   # 完整安装包
 - 桌面壳 `gui.go`（Wails v3）：单实例（第二次启动把已有窗口拉到前台）、关闭窗口时清理推理子进程
 - 前端静态托管、异步对话任务（`/api/chat` → 轮询 `/api/chat/turn/:id`）、同步兼容端点 `/api/chat/sync`
 
+## 真实实例联调
+
+已在本机 WSL docker 的 MySQL 8.4 / PostgreSQL 16 / SQL Server 2022 上跑通：测试连接（含版本串、
+错误密码的失败路径）、建连接、表结构（表 / 视图 / 主键 / 非空）、只读查询、只读模式下写操作被 403 拦截、
+切换 `readwrite` 后写入生效并可回读。会话级只读另用直连连接验证绕过语句守卫的情形：
+MySQL 返回 `Error 1792 (25006)`、PostgreSQL 返回 `SQLSTATE 25006`，SQL Server 无等价开关（写入未被拦截，
+与上表描述一致，依赖守卫 + 只读账号）。
+
+联调中发现并修复两处问题：
+
+- MySQL 结果集中文乱码：服务端 `character_set_client` 可能是 `latin1`，连线时必须显式协商字符集。
+  DSN 现在固定带 `charset=utf8mb4`（与 JS 版 mysql2 默认一致）。
+- SQL Server 表结构漏掉视图：`sys.partitions` 里没有视图的行，内连接会把视图过滤掉，改用 `LEFT JOIN`。
+
 ## 尚未实现（下一步）
 
-- MySQL / PostgreSQL / SQL Server 的真实实例联调：本机没有可用实例，目前只验证了驱动注册、
-  DSN 构造（含特殊字符密码）、失败路径与 SQLite 回归，尚未与真实服务端跑通建连 / 表结构 / 查询
 - 模型导入（Ollama blobs）等附加接口
 
 ## 验收

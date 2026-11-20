@@ -72,6 +72,9 @@ func networkDSN(c Connection) (string, error) {
 		mc.DBName = c.Database
 		mc.Timeout = netDialTimeout
 		mc.MultiStatements = false
+		// 服务端 character_set_client 可能是 latin1（MySQL 镜像常见配置），不显式协商
+		// 字符集会把中文读成乱码；与 JS 版 mysql2 的默认 utf8mb4 保持一致。
+		mc.Params = map[string]string{"charset": "utf8mb4"}
 		return mc.FormatDSN(), nil
 	case "postgresql":
 		u := url.URL{
@@ -411,8 +414,9 @@ func postgresSchema(ctx context.Context, db *sql.DB) (*SchemaResult, error) {
 
 func mssqlSchema(ctx context.Context, db *sql.DB) (*SchemaResult, error) {
 	rows, err := db.QueryContext(ctx,
+		// 视图在 sys.partitions 里没有行，必须 LEFT JOIN，否则视图会被过滤掉。
 		`SELECT t.name, t.type_desc, SUM(p.rows)
-		 FROM sys.objects t JOIN sys.partitions p
+		 FROM sys.objects t LEFT JOIN sys.partitions p
 		   ON p.object_id = t.object_id AND p.index_id IN (0,1)
 		 WHERE t.type IN ('U','V') AND t.is_ms_shipped = 0
 		 GROUP BY t.name, t.type_desc ORDER BY t.name`)

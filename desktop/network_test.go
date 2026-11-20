@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -45,6 +46,10 @@ func TestNetworkDSNDefaultPorts(t *testing.T) {
 	}
 	if cfg.MultiStatements {
 		t.Fatal("不应开启多语句")
+	}
+	// 服务端可能以 latin1 作为连接字符集，必须显式协商 utf8mb4，否则中文乱码。
+	if !strings.Contains(dsn, "charset=utf8mb4") {
+		t.Fatalf("MySQL DSN 缺少 charset=utf8mb4: %s", dsn)
 	}
 
 	pg := base
