@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 数据库管家</title>
+<style>
+:root {
+  --bg: #0f1420; --panel: #161d2e; --panel2: #1c2438; --border: #263150;
+  --text: #e6ebf5; --muted: #8b93a7; --accent: #4f8cff; --accent2: #7c5cff;
+  --ok: #34c77b; --warn: #f0b429; --err: #ef5b6d; --radius: 10px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: "Segoe UI", "Microsoft YaHei", sans-serif; height: 100vh; overflow: hidden; font-size: 14px; }
+#app { display: grid; grid-template-columns: 280px 1fr 380px; height: 100vh; }
+
+/* ---------- 左栏：连接 ---------- */
+.sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+.sidebar h2 { font-size: 13px; color: var(--muted); padding: 14px 16px 8px; letter-spacing: 1px; }
+.conn-list { flex: 1; overflow-y: auto; padding: 0 10px; }
+.conn-item { padding: 10px 12px; border-radius: var(--radius); cursor: pointer; margin-bottom: 6px; border: 1px solid transparent; }
+.conn-item:hover { background: var(--panel2); }
+.conn-item.active { background: var(--panel2); border-color: var(--accent); }
+.conn-item .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.conn-item .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.badge { font-size: 11px; padding: 1px 7px; border-radius: 20px; }
+.badge.ro { background: rgba(52,199,123,.15); color: var(--ok); }
+.badge.rw { background: rgba(240,180,41,.15); color: var(--warn); }
+.side-actions { padding: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- 按钮 ---------- */
+button { cursor: pointer; border: none; border-radius: 8px; font-size: 13px; padding: 8px 14px; background: var(--panel2); color: var(--text); transition: .15s; }
+button:hover { filter: brightness(1.2); }
+button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-weight: 600; }
+button.danger { background: rgba(239,91,109,.15); color: var(--err); }
+button.small { padding: 4px 10px; font-size: 12px; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---------- 中栏：AI 聊天 ---------- */
+.chat { display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow: hidden; }
+.chat-header { padding: 12px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--panel); }
+.chat-header .title { font-weight: 700; font-size: 15px; }
+.chat-header .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.chat-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.msg { max-width: 92%; padding: 10px 14px; border-radius: var(--radius); line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.msg.user { align-self: flex-end; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; }
+.msg.ai { align-self: flex-start; background: var(--panel2); border: 1px solid var(--border); }
+.msg.sys { align-self: center; font-size: 12px; color: var(--muted); background: transparent; }
+.msg.ai b { color: #9ecbff; }
+.trace { margin-top: 8px; padding: 8px; background: rgba(0,0,0,.25); border-radius: 8px; font-size: 12px; }
+.trace-item { display: flex; gap: 8px; padding: 3px 0; align-items: baseline; }
+.trace-item .t-tag { flex-shrink: 0; color: var(--muted); }
+.trace-item code { font-family: Consolas, monospace; color: #9ecbff; word-break: break-all; }
+.confirm-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; background: rgba(240,180,41,.08); }
+.confirm-box .sql { font-family: Consolas, monospace; color: var(--warn); font-size: 12px; margin: 6px 0; white-space: pre-wrap; word-break: break-all; }
+.confirm-box .btns { display: flex; gap: 8px; margin-top: 8px; }
+.chat-input { padding: 14px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 10px; }
+.chat-input textarea { flex: 1; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px 12px; resize: none; height: 64px; font-family: inherit; font-size: 13px; outline: none; }
+.chat-input textarea:focus { border-color: var(--accent); }
+
+/* ---------- 右栏：结构 + SQL 控制台 ---------- */
+.inspector { display: flex; flex-direction: column; overflow: hidden; background: var(--panel); }
+.inspector-tabs { display: flex; border-bottom: 1px solid var(--border); }
+.inspector-tabs button { flex: 1; background: transparent; border-radius: 0; padding: 10px; color: var(--muted); border-bottom: 2px solid transparent; }
+.inspector-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+.inspector-body { flex: 1; overflow-y: auto; padding: 12px; }
+.schema-tree .tbl { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.schema-tree .tbl-head { padding: 8px 12px; background: var(--panel2); display: flex; justify-content: space-between; cursor: pointer; font-weight: 600; font-size: 13px; }
+.schema-tree .tbl-head .rows { color: var(--muted); font-weight: 400; font-size: 12px; }
+.schema-tree .cols { padding: 6px 12px; font-size: 12px; color: var(--muted); }
+.schema-tree .cols div { padding: 2px 0; }
+.schema-tree .pk { color: var(--warn); font-size: 11px; }
+.console-sql { width: 100%; height: 130px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px; font-family: Consolas, monospace; font-size: 13px; resize: vertical; outline: none; }
+.console-sql:focus { border-color: var(--accent); }
+.result-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
+.result-table th, .result-table td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
+.result-table th { background: var(--panel2); color: #9ecbff; }
+.result-meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+/* ---------- 模态框 ---------- */
+.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 100; }
+.modal-mask.show { display: flex; }
+.modal { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; width: 480px; max-height: 88vh; overflow-y: auto; padding: 22px; }
+.modal h3 { margin-bottom: 16px; font-size: 16px; }
+.form-row { margin-bottom: 12px; }
+.form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+.form-row input, .form-row select { width: 100%; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 8px 10px; font-size: 13px; outline: none; font-family: inherit; }
+.form-row input:focus, .form-row select:focus { border-color: var(--accent); }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mode-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.mode-choice .opt { border: 1px solid var(--border); border-radius: 8px; padding: 10px; cursor: pointer; }
+.mode-choice .opt.sel { border-color: var(--accent); background: rgba(79,140,255,.1); }
+.mode-choice .opt b { font-size: 13px; }
+.mode-choice .opt p { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+.modal-footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
+.err-tip { color: var(--err); font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
+.ok-tip { color: var(--ok); font-size: 12px; margin-top: 8px; }
+
+/* 设置抽屉 */
+.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.radio-line { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 4px; cursor: pointer; }
+.hint { font-size: 11px; color: var(--muted); line-height: 1.5; margin-top: 4px; }
+.empty-tip { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 13px; line-height: 1.8; }
+.spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+@keyframes sp { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- 左：连接列表 -->
+  <aside class="sidebar">
+    <h2>数据库连接</h2>
+    <div class="conn-list" id="connList"></div>
+    <div class="side-actions">
+      <button class="primary" id="btnAddConn">＋ 新建连接</button>
+      <button id="btnSettings">⚙ 模型与安全设置</button>
+      <button id="btnChatReset">🗑 清空对话</button>
+    </div>
+  </aside>
+
+  <!-- 中：AI 聊天 -->
+  <main class="chat">
+    <div class="chat-header">
+      <div>
+        <div class="title">AI 数据库管家</div>
+        <div class="sub" id="chatSub">未选择连接 —— 左侧选择或新建一个连接开始</div>
+      </div>
+      <div><span class="badge ro" id="modeBadge" style="display:none"></span></div>
+      <div><button class="small" id="btnModelStatus">模型状态</button></div>
+    </div>
+    <div class="chat-messages" id="chatMessages">
+      <div class="msg sys">💡 试试：「看看有哪些表」 · 「统计各部门平均薪资」 · 「给研发部每人涨薪 10%」（读写模式）</div>
+    </div>
+    <div class="chat-input">
+      <textarea id="chatText" placeholder="用自然语言描述你要做的数据库操作，Enter 发送，Shift+Enter 换行"></textarea>
+      <button class="primary" id="btnSend">发送</button>
+    </div>
+  </main>
+
+  <!-- 右：结构 + 控制台 -->
+  <aside class="inspector">
+    <div class="inspector-tabs">
+      <button id="tabSchema" class="active">表结构</button>
+      <button id="tabConsole">SQL 控制台</button>
+      <button id="tabLog">操作日志</button>
+    </div>
+    <div class="inspector-body" id="inspectorBody"></div>
+  </aside>
+</div>
+
+<!-- 新建/编辑连接 -->
+<div class="modal-mask" id="connModal">
+  <div class="modal">
+    <h3 id="connModalTitle">新建数据库连接</h3>
+    <div class="form-row">
+      <label>连接名称 *</label>
+      <input id="f_name" placeholder="例如：本地演示库">
+    </div>
+    <div class="form-row">
+      <label>数据库类型 *</label>
+      <select id="f_type">
+        <option value="sqlite">SQLite</option>
+        <option value="mysql">MySQL / MariaDB</option>
+        <option value="postgresql">PostgreSQL</option>
+        <option value="mssql">SQL Server</option>
+      </select>
+    </div>
+    <div id="sqliteFields">
+      <div class="form-row">
+        <label>数据库文件路径 *</label>
+        <input id="f_database_sqlite" placeholder="D:\tools\db\ai-db-agent\data\demo.sqlite">
+      </div>
+    </div>
+    <div id="serverFields" style="display:none">
+      <div class="form-grid">
+        <div class="form-row"><label>主机</label><input id="f_host" placeholder="127.0.0.1"></div>
+        <div class="form-row"><label>端口</label><input id="f_port" placeholder="3306"></div>
+        <div class="form-row"><label>用户名</label><input id="f_user"></div>
+        <div class="form-row"><label>密码</label><input id="f_password" type="password"></div>
+      </div>
+      <div class="form-row"><label>数据库名</label><input id="f_database" placeholder="mydb"></div>
+    </div>
+    <div class="form-row">
+      <label>AI 操作权限 *</label>
+      <div class="mode-choice">
+        <div class="opt sel" id="modeRO" onclick="pickMode('readonly')">
+          <b>🔒 只读</b><p>AI 只能执行 SELECT 等查询，写语句会被权限守卫拦截</p>
+        </div>
+        <div class="opt" id="modeRW" onclick="pickMode('readwrite')">
+          <b>✏️ 读写</b><p>AI 可以执行写操作；破坏性语句需要你确认</p>
+        </div>
+      </div>
+    </div>
+    <div class="err-tip" id="connErr"></div>
+    <div class="ok-tip" id="connOk"></div>
+    <div class="modal-footer">
+      <button id="btnTestConn">测试连接</button>
+      <span style="flex:1"></span>
+      <button onclick="closeConnModal()">取消</button>
+      <button class="primary" id="btnSaveConn">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置 -->
+<div class="modal-mask" id="settingsModal">
+  <div class="modal">
+    <h3>⚙ 模型与安全设置</h3>
+    <div class="form-row">
+      <label>模型来源</label>
+      <div class="mode-choice">
+        <div class="opt" id="p_llamaserver" onclick="pickProvider('llamaserver')">
+          <b>🚀 真实推理（GPU 加速）</b><p>llama.cpp Vulkan 后端，模型跑在本应用托管的服务里</p>
+        </div>
+        <div class="opt" id="p_demo" onclick="pickProvider('demo')">
+          <b>🧪 演示模式</b><p>无需模型，内置规则引擎演示完整权限流程</p>
+        </div>
+      </div>
+    </div>
+    <div id="llamaserverFields" style="display:none">
+      <div class="form-row">
+        <label>模型文件（GGUF，位于应用 models/ 目录）</label>
+        <select id="s_modelFile2" style="width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:8px 10px;font-size:13px"></select>
+      </div>
+      <div class="form-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="small" id="btnLsStart" onclick="lsStart()">▶ 预启动引擎</button>
+        <button class="small" id="btnLsStop" onclick="lsStop()">⏏ 停止引擎</button>
+        <span class="ok-tip" id="lsStatus" style="display:inline-block"></span>
+      </div>
+      <div class="hint">基于 llama.cpp 官方 Vulkan 构建（内置在本应用 bin/ 目录，无需安装其他软件）。显存不足会自动逐级降低 GPU 卸载层数，极端情况回退纯 CPU。<br>
+      首次对话自动拉起引擎（7B 加载约 5-40 秒），空闲 10 分钟自动停止释放显存。手动添加模型：把 .gguf 文件放入 <code id="modelsDirTip">models/</code> 目录后刷新本页。</div>
+    </div>
+    <div class="form-row" style="margin-top:14px">
+      <label>安全选项</label>
+      <label class="radio-line"><input type="checkbox" id="s_confirmWrites"> 读写模式下，AI 的写操作需经我逐条确认</label>
+    </div>
+    <div class="form-row">
+      <label>Agent 单次最大步数</label>
+      <input id="s_maxSteps" type="number" min="1" max="30">
+    </div>
+    <div class="modal-footer">
+      <button onclick="closeSettings()">取消</button>
+      <button class="primary" id="btnSaveSettings">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let connections = [];
+let activeConnId = null;
+let editingConnId = null;
+let pickedMode = 'readonly';
+let pickedProvider = 'demo';
+let currentModelFile = '';
+let inspectorTab = 'schema';
+let schemaData = null;
+let opLog = [];
+let busy = false;
+
+const api = (p, opts) => fetch(p, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(async r => {
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+});
+
+/* ---------- 连接列表 ---------- */
+async function loadConnections() {
+  connections = await api('/api/connections');
+  renderConnList();
+  if (!activeConnId && connections.length) selectConn(connections[0].id);
+}
+
+function renderConnList() {
+  const el = $('connList');
+  if (!connections.length) {
+    el.innerHTML = '<div class="empty-tip">还没有连接<br>点击下方「新建连接」<br>先加一个 SQLite 演示库试试</div>';
+    return;
+  }
+  el.innerHTML = connections.map(c => `
+    <div class="conn-item ${c.id === activeConnId ? 'active' : ''}" onclick="selectConn('${c.id}')">
+      <div class="name">${esc(c.name)}
+        <span class="badge ${c.mode === 'readonly' ? 'ro' : 'rw'}">${c.mode === 'readonly' ? '只读' : '读写'}</span>
+      </div>
+      <div class="meta">${typeLabel(c.type)} · ${esc(shortTarget(c))}</div>
+    </div>`).join('');
+}
+
+function typeLabel(t) { return { sqlite: 'SQLite', mysql: 'MySQL', postgresql: 'PostgreSQL', mssql: 'SQL Server' }[t] || t; }
+function shortTarget(c) {
+  if (c.type === 'sqlite') return (c.database || '').split(/[\\/]/).pop();
+  return `${c.host}:${c.port || ''}/${c.database || ''}`;
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])); }
+
+async function selectConn(id) {
+  if (busy) return;
+  activeConnId = id;
+  renderConnList();
+  const c = connections.find(x => x.id === id);
+  const badge = $('modeBadge');
+  badge.style.display = ''; badge.className = 'badge ' + (c.mode === 'readonly' ? 'ro' : 'rw');
+  badge.textContent = c.mode === 'readonly' ? '🔒 只读模式' : '✏️ 读写模式';
+  $('chatSub').textContent = `${typeLabel(c.type)} · ${shortTarget(c)}`;
+  schemaData = null;
+  loadSchema();
+  renderInspector();
+}
+
+/* ---------- 表结构 ---------- */
+async function loadSchema() {
+  if (!activeConnId) return;
+  try {
+    schemaData = await api(`/api/connections/${activeConnId}/schema`);
+  } catch (e) { schemaData = { error: e.message }; }
+  if (inspectorTab === 'schema') renderInspector();
+}
+
+function renderInspector() {
+  const el = $('inspectorBody');
+  $('tabSchema').classList.toggle('active', inspectorTab === 'schema');
+  $('tabConsole').classList.toggle('active', inspectorTab === 'console');
+  $('tabLog').classList.toggle('active', inspectorTab === 'log');
+
+  if (inspectorTab === 'schema') {
+    if (!activeConnId) { el.innerHTML = '<div class="empty-tip">先选择一个连接</div>'; return; }
+    if (schemaData?.error) { el.innerHTML = `<div class="err-tip">加载失败：${esc(schemaData.error)}</div>`; return; }
+    if (!schemaData) { el.innerHTML = '<div class="empty-tip"><span class="spin"></span>加载表结构中…</div>'; return; }
+    el.innerHTML = '<div class="schema-tree">' + schemaData.tables.map(t => `
+      <div class="tbl">
+        <div class="tbl-head" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
+          <span>${t.type === 'view' ? '👁' : '📋'} ${esc(t.name)}</span>
+          <span class="rows">${t.rowCount != null ? t.rowCount + ' 行' : (t.approxRows != null ? '~' + t.approxRows + ' 行' : '')}</span>
+        </div>
+        <div class="cols">${t.columns.map(c => `<div>${esc(c.name)} <span style="opacity:.6">${esc(c.type || '')}</span>${c.pk ? ' <span class="pk">PK</span>' : ''}</div>`).join('')}</div>
+      </div>`).join('') + '</div>';
+  } else if (inspectorTab === 'console') {
+    el.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:8px;height:100%">
+        <textarea class="console-sql" id="consoleSql" placeholder="SELECT * FROM employees LIMIT 5;"></textarea>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="primary" id="btnRunSql">▶ 执行</button>
+          <span class="result-meta" id="consoleMeta"></span>
+        </div>
+        <div id="consoleResult" style="overflow:auto"></div>
+      </div>`;
+    $('btnRunSql').onclick = runConsoleSql;
+  } else {
+    el.innerHTML = opLog.length ? opLog.map(l => `
+      <div style="padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px">
+        <div style="color:var(--muted)">${l.time}</div>
+        <div style="margin-top:3px;color:${l.ok ? 'var(--ok)' : 'var(--err)'}">${esc(l.text)}</div>
+        ${l.sql ? `<code style="color:#9ecbff;font-size:11px;word-break:break-all">${esc(l.sql)}</code>` : ''}
+      </div>`).join('') : '<div class="empty-tip">暂无操作记录</div>';
+  }
+}
+
+async function runConsoleSql() {
+  const sql = $('consoleSql').value.trim();
+  if (!sql || !activeConnId) return;
+  $('consoleMeta').innerHTML = '<span class="spin"></span>执行中…';
+  try {
+    const r = await api(`/api/connections/${activeConnId}/query`, { method: 'POST', body: JSON.stringify({ sql }) });
+    logOp(true, `控制台执行 ${r.kind}（${r.rowCount} 行）`, sql);
+    $('consoleMeta').textContent = `✔ ${r.rowCount} 行 · 类型 ${r.kind}`;
+    if (r.fields?.length && r.rows?.length) {
+      $('consoleResult').innerHTML = renderResultTable(r);
+    } else {
+      $('consoleResult').innerHTML = `<div class="result-meta">✔ 执行成功，受影响 ${r.changes ?? r.rowCount ?? 0} 行</div>`;
+    }
+  } catch (e) {
+    logOp(false, '控制台执行被拦截或失败', sql);
+    $('consoleMeta').textContent = '';
+    $('consoleResult').innerHTML = `<div class="err-tip">✖ ${esc(e.message)}</div>`;
+  }
+}
+
+function renderResultTable(r) {
+  const cols = r.fields;
+  return `<table class="result-table"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+    <tbody>${r.rows.map(row => `<tr>${cols.map(c => `<td>${esc(row[c] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>
+    ${r.truncated ? '<div class="result-meta">（仅显示前 20 条）</div>' : ''}`;
+}
+
+function logOp(ok, text, sql) {
+  opLog.unshift({ time: new Date().toLocaleTimeString(), ok, text, sql });
+  if (opLog.length > 50) opLog.pop();
+  if (inspectorTab === 'log') renderInspector();
+}
+
+/* ---------- AI 聊天 ---------- */
+function pushMsg(role, html) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + role;
+  d.innerHTML = html;
+  $('chatMessages').appendChild(d);
+  $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
+  return d;
+}
+
+async function sendChat(text, pendingConfirm = null) {
+  if (busy || !activeConnId) return;
+  busy = true; $('btnSend').disabled = true;
+  if (text) pushMsg('user', esc(text));
+  const thinking = pushMsg('ai', '<span class="spin"></span><span class="phase">AI 正在思考…</span> <span class="elapsed"></span><div class="live" style="font-size:12px;color:var(--muted);margin-top:6px;max-height:88px;overflow:hidden"></div>');
+  const startedAt = Date.now();
+  const tick = setInterval(() => {
+    const el = thinking.querySelector('.elapsed');
+    if (el) el.textContent = `（已用 ${Math.round((Date.now() - startedAt) / 1000)}s）`;
+  }, 1000);
+  try {
+    // 异步任务模式：立即拿 turnId，轮询直到完成（慢推理友好，实时显示 AI 正在做什么）
+    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify({ connectionId: activeConnId, message: text, pendingConfirm }) });
+    let payload;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1200));
+      payload = await api(`/api/chat/turn/${turnId}`);
+      if (payload.status !== 'running') break;
+      if (payload.progress) {
+        const phaseMap = { queued: '排队中…', thinking: 'AI 正在思考…', generating: 'AI 正在生成回答…', get_schema: 'AI 正在读取表结构…', run_sql: 'AI 正在执行 SQL…' };
+        thinking.querySelector('.phase').textContent = phaseMap[payload.progress.phase] || payload.progress.phase;
+        const live = thinking.querySelector('.live');
+        if (payload.progress.phase === 'generating' && payload.progress.text) live.textContent = payload.progress.text;
+        else live.textContent = '';
+      }
+    }
+    thinking.remove();
+    if (payload.error) { pushMsg('sys', '❌ ' + esc(payload.error)); return; }
+    renderAiTurn(payload.result);
+  } catch (e) {
+    thinking.remove();
+    pushMsg('sys', '❌ ' + esc(e.message));
+  } finally {
+    clearInterval(tick);
+    busy = false; $('btnSend').disabled = false;
+  }
+}
+
+function renderAiTurn(r) {
+  const traceHtml = (r.trace || []).map(t => {
+    const icon = { sql: '⚡', result: '✅', schema: '🗂', confirm: '⚠️', blocked: '⛔', error: '❌', info: 'ℹ️' }[t.type] || '•';
+    let detail = '';
+    if (t.type === 'sql') detail = `<code>${esc(t.sql)}</code>`;
+    else if (t.type === 'result') detail = `${t.payload.rowCount ?? 0} 行${t.payload.changes != null ? ' · 影响 ' + t.payload.changes : ''}`;
+    else if (t.type === 'schema') detail = (t.payload.tables || []).join('、');
+    else if (t.type === 'blocked' || t.type === 'error' || t.type === 'info') detail = esc(typeof t.payload === 'string' ? t.payload : t.payload.reason || JSON.stringify(t.payload));
+    else if (t.type === 'confirm') detail = '等待确认';
+    return `<div class="trace-item"><span class="t-tag">${icon} ${esc(t.title)}</span><span>${detail}</span></div>`;
+  }).join('');
+
+  if (r.status === 'needs_confirmation') {
+    const d = pushMsg('ai', `
+      <div>⚠️ <b>AI 请求执行写操作，需要你确认：</b></div>
+      <div class="confirm-box">
+        <div>${esc(r.reason || '写操作')}</div>
+        <div class="sql">${esc(r.sql)}</div>
+        <div class="btns">
+          <button class="primary small" onclick='confirmWrite("approve")'>✔ 批准执行</button>
+          <button class="danger small" onclick='confirmWrite("reject")'>✖ 拒绝</button>
+        </div>
+      </div>
+      <div class="trace">${traceHtml}</div>`);
+    d.dataset.sql = r.sql;
+    window._pendingSql = r.sql;
+    return;
+  }
+
+  pushMsg('ai', `${mdLike(r.answer)}${traceHtml ? `<div class="trace">${traceHtml}</div>` : ''}`);
+  if ((r.trace || []).some(t => t.type === 'result' || t.type === 'sql')) {
+    loadSchema(); // 数据可能变化，刷新表结构行数
+    logOp(true, 'AI 完成一轮操作', (r.trace || []).filter(t => t.type === 'sql').map(t => t.sql).join('\n'));
+  }
+}
+
+async function confirmWrite(decision) {
+  const sql = window._pendingSql;
+  // 移除确认框
+  document.querySelectorAll('.confirm-box').forEach(b => b.closest('.msg').remove());
+  pushMsg('sys', decision === 'approve' ? '✔ 你批准了这次写操作' : '✖ 你拒绝了这次写操作');
+  busy = true;
+  try {
+    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify({ connectionId: activeConnId, pendingConfirm: { decision, sql } }) });
+    let payload;
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1200));
+      payload = await api(`/api/chat/turn/${turnId}`);
+      if (payload.status !== 'running') break;
+    }
+    if (payload.error) { pushMsg('sys', '❌ ' + esc(payload.error)); return; }
+    renderAiTurn(payload.result);
+  } catch (e) { pushMsg('sys', '❌ ' + esc(e.message)); }
+  busy = false;
+}
+
+function mdLike(s) {
+  // 轻量 markdown：粗体、行内代码、表格
+  let h = esc(s);
+  h = h.replace(/`([^`]+)`/g, '<code style="background:rgba(79,140,255,.15);padding:1px 5px;border-radius:4px">$1</code>');
+  h = h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  // 表格
+  const lines = h.split('\n');
+  let out = [], inTable = false;
+  for (const ln of lines) {
+    if (/^\s*\|.*\|\s*$/.test(ln)) {
+      if (/^\s*\|[\s:|-]+\|\s*$/.test(ln)) continue;
+      const cells = ln.split('|').slice(1, -1).map(x => x.trim());
+      if (!inTable) { out.push('<table class="result-table"><thead><tr>' + cells.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>'); inTable = true; }
+      else out.push('<tr>' + cells.map(c => `<td>${c}</td>`).join('') + '</tr>');
+    } else {
+      if (inTable) { out.push('</tbody></table>'); inTable = false; }
+      out.push(ln);
+    }
+  }
+  if (inTable) out.push('</tbody></table>');
+  return out.join('\n');
+}
+
+/* ---------- 连接模态框 ---------- */
+function openConnModal(connId = null) {
+  editingConnId = connId;
+  $('connErr').textContent = ''; $('connOk').textContent = '';
+  const c = connId ? connections.find(x => x.id === connId) : null;
+  $('connModalTitle').textContent = c ? '编辑连接' : '新建数据库连接';
+  $('f_name').value = c?.name || '';
+  $('f_type').value = c?.type || 'sqlite';
+  $('f_database_sqlite').value = c?.type === 'sqlite' ? (c?.database || '') : '';
+  $('f_host').value = (c && c.type !== 'sqlite') ? (c.host || '') : '127.0.0.1';
+  $('f_port').value = (c && c.type !== 'sqlite') ? (c.port || '') : '';
+  $('f_user').value = (c && c.type !== 'sqlite') ? (c.user || '') : '';
+  $('f_password').value = '';
+  pickMode(c?.mode || 'readonly');
+  onTypeChange();
+  $('connModal').classList.add('show');
+}
+function closeConnModal() { $('connModal').classList.remove('show'); }
+function onTypeChange() {
+  const isSqlite = $('f_type').value === 'sqlite';
+  $('sqliteFields').style.display = isSqlite ? '' : 'none';
+  $('serverFields').style.display = isSqlite ? 'none' : '';
+}
+function pickMode(m) {
+  pickedMode = m;
+  $('modeRO').classList.toggle('sel', m === 'readonly');
+  $('modeRW').classList.toggle('sel', m === 'readwrite');
+}
+function collectConn() {
+  const type = $('f_type').value;
+  const base = {
+    name: $('f_name').value.trim(),
+    type,
+    mode: pickedMode,
+  };
+  if (type === 'sqlite') {
+    base.database = $('f_database_sqlite').value.trim();
+  } else {
+    base.host = $('f_host').value.trim();
+    base.port = $('f_port').value.trim();
+    base.user = $('f_user').value.trim();
+    base.password = $('f_password').value;
+    base.database = $('f_database').value.trim();
+  }
+  return base;
+}
+
+$('btnAddConn').onclick = () => openConnModal();
+$('f_type').onchange = onTypeChange;
+$('btnTestConn').onclick = async () => {
+  $('connErr').textContent = ''; $('connOk').textContent = '';
+  const body = collectConn();
+  if (editingConnId && !body.password) body.password = undefined; // 编辑时留空=保留原密码
+  $('btnTestConn').textContent = '测试中…';
+  try {
+    const r = await api('/api/connections/test', { method: 'POST', body: JSON.stringify(body) });
+    if (r.ok) $('connOk').textContent = '✔ 连接成功' + (r.info?.version ? ' · ' + r.info.version : '');
+    else $('connErr').textContent = '✖ ' + (r.error || '连接失败');
+  } catch (e) { $('connErr').textContent = '✖ ' + e.message; }
+  $('btnTestConn').textContent = '测试连接';
+};
+$('btnSaveConn').onclick = async () => {
+  $('connErr').textContent = ''; $('connOk').textContent = '';
+  const body = collectConn();
+  if (editingConnId && !body.password) delete body.password;
+  try {
+    if (editingConnId) {
+      await api(`/api/connections/${editingConnId}`, { method: 'PUT', body: JSON.stringify(body) });
+    } else {
+      const c = await api('/api/connections', { method: 'POST', body: JSON.stringify(body) });
+      activeConnId = c.id;
+    }
+    closeConnModal();
+    await loadConnections();
+    selectConn(activeConnId);
+  } catch (e) { $('connErr').textContent = '✖ ' + e.message; }
+};
+
+/* ---------- 设置 ---------- */
+async function openSettings() {
+  const s = await api('/api/llm');
+  const sec = await api('/api/security');
+  pickProvider(s.provider);
+  currentModelFile = s.modelFile || '';
+  $('s_temperature').value = s.temperature ?? 0.2;
+  $('s_maxSteps').value = s.maxSteps ?? 8;
+  $('s_confirmWrites').checked = sec.confirmWrites;
+  $('settingsModal').classList.add('show');
+}
+function closeSettings() { $('settingsModal').classList.remove('show'); }
+function pickProvider(p) {
+  pickedProvider = p;
+  $('p_demo').classList.toggle('sel', p === 'demo');
+  $('p_llamaserver').classList.toggle('sel', p === 'llamaserver');
+  $('llamaserverFields').style.display = p === 'llamaserver' ? '' : 'none';
+  if (p === 'llamaserver') { refreshEngineModels('s_modelFile2'); refreshLsStatus(); }
+}
+async function refreshLsStatus() {
+  try {
+    const st = await api('/api/llamaserver/status');
+    $('lsStatus').textContent = st.running
+      ? `● 运行中（端口 ${st.port}，GPU 层 ${st.gpuLayers}，模型 ${st.modelFile || ''}）`
+      : (st.binary ? '○ 未启动（首次对话自动拉起）' : '✖ 二进制缺失');
+  } catch { $('lsStatus').textContent = ''; }
+}
+async function lsStart() {
+  const btn = $('btnLsStart');
+  btn.textContent = '启动中…'; btn.disabled = true;
+  try {
+    const modelFile = $('s_modelFile2').value || undefined;
+    const cfg = await api('/api/llm');
+    await api('/api/llm', { method: 'PUT', body: JSON.stringify({ provider: 'llamaserver', modelFile: modelFile || cfg.modelFile, temperature: Number($('s_temperature').value) || 0.2, maxSteps: Number($('s_maxSteps').value) || 8 }) });
+    const r = await api('/api/llamaserver/start', { method: 'POST' });
+    await refreshLsStatus();
+    pushMsg('sys', `🚀 GPU 加速引擎已就绪（端口 ${r.port}）`);
+  } catch (e) { $('lsStatus').textContent = '✖ ' + e.message; }
+  btn.textContent = '▶ 预启动引擎'; btn.disabled = false;
+}
+async function lsStop() {
+  try { const r = await api('/api/llamaserver/stop', { method: 'POST' }); $('lsStatus').textContent = '○ ' + r.message; } catch (e) { alert(e.message); }
+}
+async function refreshEngineModels(selId) {
+  try {
+    const j = await api('/api/engine/models');
+    const sel = $(selId);
+    if (sel) {
+      sel.innerHTML = j.models.length
+        ? j.models.map(m => `<option value="${esc(m.file)}">${esc(m.file)}（${m.sizeGB} GB）</option>`).join('')
+        : '<option value="">（暂无模型文件）</option>';
+      if (currentModelFile && j.models.some(m => m.file === currentModelFile)) sel.value = currentModelFile;
+    }
+    $('modelsDirTip').textContent = j.modelsDir;
+  } catch { /* ignore */ }
+}
+$('btnSettings').onclick = openSettings;
+$('btnSaveSettings').onclick = async () => {
+  try {
+    const body = {
+      provider: pickedProvider,
+      temperature: Number($('s_temperature').value) || 0.2,
+      maxSteps: Number($('s_maxSteps').value) || 8,
+    };
+    if (pickedProvider === 'llamaserver') body.modelFile = $('s_modelFile2').value;
+    await api('/api/llm', { method: 'PUT', body: JSON.stringify(body) });
+    await api('/api/security', { method: 'PUT', body: JSON.stringify({ confirmWrites: $('s_confirmWrites').checked }) });
+    closeSettings();
+    pushMsg('sys', '⚙ 设置已保存');
+  } catch (e) { alert('保存失败: ' + e.message); }
+};
+
+/* ---------- 模型状态 ---------- */
+$('btnModelStatus').onclick = async () => {
+  const s = await api('/api/llm');
+  if (s.provider === 'demo') { pushMsg('sys', '🧪 当前为演示模式（内置规则引擎，未调用大模型）'); return; }
+  const st = await api('/api/llamaserver/status');
+  if (st.running) {
+    pushMsg('sys', `🚀 推理引擎运行中：端口 ${st.port} · GPU 卸载层数 ${st.gpuLayers} · 模型 ${st.modelFile}（空闲 10 分钟自动停止）`);
+  } else {
+    pushMsg('sys', st.binary ? '🚀 推理引擎待命：下次对话时自动启动（7B 首次加载约 5-40 秒）' : '✖ 推理引擎二进制缺失，请检查 bin/llamaserver/ 目录');
+  }
+};
+
+/* ---------- 其他 ---------- */
+$('btnChatReset').onclick = async () => {
+  await api('/api/chat/reset', { method: 'POST' });
+  $('chatMessages').innerHTML = '<div class="msg sys">💡 试试：「看看有哪些表」 · 「统计各部门平均薪资」 · 「给研发部每人涨薪 10%」（读写模式）</div>';
+};
+$('btnSend').onclick = () => { const t = $('chatText').value.trim(); if (t) { $('chatText').value = ''; sendChat(t); } };
+$('chatText').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btnSend').click(); }
+});
+$('tabSchema').onclick = () => { inspectorTab = 'schema'; renderInspector(); };
+$('tabConsole').onclick = () => { inspectorTab = 'console'; renderInspector(); };
+$('tabLog').onclick = () => { inspectorTab = 'log'; renderInspector(); };
+
+loadConnections();
+</script>
+</body>
+</html>

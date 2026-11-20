@@ -1,0 +1,31 @@
+# 依赖
+node_modules/
+
+# 运行时数据（连接配置、会话、日志）
+data/
+.e2e/
+
+# 大体积资源：推理引擎与模型不进仓库
+bin/llamaserver/
+models/
+*.gguf
+
+# 构建产物
+desktop/aidbagent.exe
+desktop/aidbagent.syso
+desktop/build/windows/aidbagent-desktop.exe
+desktop/dist/
+desktop/.tools/
+desktop/.wvshot.png
+desktop/.go.sum.bak
+dist/
+
+# Go
+*.test
+*.out
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

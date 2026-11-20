@@ -1,0 +1,15 @@
+{
+	"fixed": {
+		"file_version": "0.1.0"
+	},
+	"info": {
+		"0000": {
+			"ProductVersion": "0.1.0",
+			"CompanyName": "ai-db-agent",
+			"FileDescription": "AI 数据库管家",
+			"LegalCopyright": "© 2026 ai-db-agent",
+			"ProductName": "AI 数据库管家",
+			"Comments": "自然语言驱动的数据库桌面客户端"
+		}
+	}
+}

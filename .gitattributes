@@ -1,0 +1,12 @@
+* text=auto
+
+# 构建/安装脚本在 Git Bash 下执行，必须是 LF
+*.sh text eol=lf
+*.nsi text eol=lf
+
+*.exe binary
+*.dll binary
+*.ico binary
+*.png binary
+*.gguf binary
+*.syso binary

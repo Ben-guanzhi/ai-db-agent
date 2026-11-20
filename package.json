@@ -1,0 +1,22 @@
+{
+  "name": "ai-db-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "以 AI 为主体的本地数据库操作客户端：本地部署开源大模型 + 数据库连接管理 + 只读/读写权限守卫",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "seed": "node scripts/seed-demo.js",
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "smoke": "node scripts/smoke-test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "mssql": "^11.0.1",
+    "mysql2": "^3.11.5",
+    "pg": "^8.13.1"
+  }
+}
