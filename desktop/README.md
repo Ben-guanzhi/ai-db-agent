@@ -61,7 +61,14 @@ UPX_PACK=1 BUNDLE_ENGINE=1 ./scripts/build-installer.sh   # 完整安装包
 - 配置存储 `data/config.json`（与 JS 版字段完全兼容，可直接共用同一份配置）
 - 连接 CRUD / 测试连接、表结构、SQL 控制台
 - **SQL 权限守卫**（`guard.go`，`server/db/guard.js` 的逐行移植：语句切分、CTE 内藏写、PRAGMA 写、DROP DATABASE 等）
-- SQLite 驱动（`modernc.org/sqlite`，纯 Go，无 cgo）：会话级 `PRAGMA query_only` 兜底
+- 驱动（全部纯 Go，Windows 上不需要 cgo）：
+  - SQLite：`modernc.org/sqlite`
+  - MySQL / MariaDB：`github.com/go-sql-driver/mysql`
+  - PostgreSQL：`github.com/jackc/pgx/v5/stdlib`
+  - SQL Server：`github.com/microsoft/go-mssqldb`
+- 只读纵深防御（语句守卫之外的第二道）：SQLite 用 `PRAGMA query_only`，
+  MySQL 用 `SET SESSION TRANSACTION READ ONLY`，PostgreSQL 用 `SET default_transaction_read_only = on`；
+  SQL Server 没有等价的会话级开关，只靠 `guard.go` 的语句分析与只读账号
 - Agent 循环 `agent.go`：Schema 前置注入、复杂度路由、工具调用托管、写操作确认/拒绝流程
 - 推理引擎托管 `llamaserver.go`：子进程启动、`/health` 探测、显存不足逐级降层（99→16→8→4→0）、空闲 10 分钟回收、退出清理
 - 模型模式：`llamaserver`（真实推理）与 `demo`（确定性演示引擎，零依赖）
@@ -70,7 +77,8 @@ UPX_PACK=1 BUNDLE_ENGINE=1 ./scripts/build-installer.sh   # 完整安装包
 
 ## 尚未实现（下一步）
 
-- MySQL / PostgreSQL / SQL Server 驱动（当前返回「骨架版暂未实现该驱动」）
+- MySQL / PostgreSQL / SQL Server 的真实实例联调：本机没有可用实例，目前只验证了驱动注册、
+  DSN 构造（含特殊字符密码）、失败路径与 SQLite 回归，尚未与真实服务端跑通建连 / 表结构 / 查询
 - 模型导入（Ollama blobs）等附加接口
 
 ## 验收
@@ -78,7 +86,7 @@ UPX_PACK=1 BUNDLE_ENGINE=1 ./scripts/build-installer.sh   # 完整安装包
 ```bash
 export GOWORK=off
 go vet ./...
-go test ./...                       # 守卫/切分 17 条断言（对应 scripts/smoke-test.mjs 第 1 节）
+go test ./...                       # 守卫/切分 17 条断言（对应 scripts/smoke-test.mjs 第 1 节）+ 驱动/DSN 5 条
 
 # HTTP 端到端（demo 模式，不加载真实模型）
 mkdir -p .e2e/data && node ../scripts/seed-demo.js .e2e/demo.sqlite
@@ -87,6 +95,12 @@ node scripts/e2e.mjs http://127.0.0.1:3821 "$PWD/.e2e/demo.sqlite"
 ```
 
 `scripts/e2e.mjs` 的 26 条断言与原 `scripts/smoke-test.mjs` 一一对应（含只读拦截、CTE 写拦截、写操作确认/拒绝、结果落库校验）。
+
+## 日志
+
+运行日志写到 `<数据目录>/logs/app.log`（默认 `data/logs/app.log`，超过 2MB 滚成 `app.log.1`），
+`-headless` 时同时输出到 stderr。窗口版用 `-H windowsgui` 编译、没有控制台，
+所以启动失败会先落日志、再弹消息框告知日志路径——排查「窗口打不开」先看这个文件。
 
 ## 已知问题：从项目目录直接运行窗口版会失败（本机环境）
 

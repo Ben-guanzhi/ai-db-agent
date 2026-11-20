@@ -15,16 +15,13 @@ import (
 //go:embed build/windows/icon.ico
 var appIcon []byte
 
-const (
-	appTitle    = "AI 数据库管家"
-	appUniqueID = "com.aidbagent.desktop"
-)
+const appUniqueID = "com.aidbagent.desktop"
 
 func runDesktop(app *App) error {
 	var win *application.WebviewWindow
 
 	wailsApp := application.New(application.Options{
-		Name:        appTitle,
+		Name:        appName,
 		Description: "自然语言驱动的数据库助手",
 		Icon:        appIcon,
 		Assets: application.AssetOptions{
@@ -44,7 +41,7 @@ func runDesktop(app *App) error {
 	})
 
 	win = wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:            appTitle,
+		Title:            appName,
 		Width:            1440,
 		Height:           900,
 		MinWidth:         1024,

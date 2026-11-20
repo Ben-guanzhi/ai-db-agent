@@ -44,11 +44,16 @@ type chatTurn struct {
 	Progress     *Progress
 }
 
-func NewApp(root string) *App {
-	dataDir := filepath.Join(root, "data")
-	if v := os.Getenv("AI_DB_AGENT_DATA"); v != "" { // 便于隔离测试/多实例
-		dataDir = v
+// resolveDataDir 返回运行时数据目录（配置、日志）：AI_DB_AGENT_DATA 优先，便于隔离测试/多实例。
+func resolveDataDir(root string) string {
+	if v := os.Getenv("AI_DB_AGENT_DATA"); v != "" {
+		return v
 	}
+	return filepath.Join(root, "data")
+}
+
+func NewApp(root string) *App {
+	dataDir := resolveDataDir(root)
 	return &App{
 		root:    root,
 		cfg:     NewConfigStore(dataDir),
@@ -58,34 +63,40 @@ func NewApp(root string) *App {
 	}
 }
 
-// ---------- 驱动分发（骨架版仅 SQLite） ----------
+// ---------- 驱动分发 ----------
 
-func driverNotImplemented(t string) error {
-	return fmt.Errorf("骨架版暂未实现 %s 驱动（当前仅 SQLite）", t)
+func unsupportedType(t string) error {
+	return fmt.Errorf("不支持的数据库类型: %s", t)
 }
 
 func (a *App) getSchema(conn Connection) (*SchemaResult, error) {
 	switch conn.Type {
 	case "sqlite":
 		return sqliteGetSchema(conn)
+	case "mysql", "postgresql", "mssql":
+		return networkGetSchema(conn)
 	}
-	return nil, driverNotImplemented(conn.Type)
+	return nil, unsupportedType(conn.Type)
 }
 
 func (a *App) execute(conn Connection, sqlText string, forceReadOnly bool) (*QueryResult, error) {
 	switch conn.Type {
 	case "sqlite":
 		return sqliteExecute(conn, sqlText, forceReadOnly)
+	case "mysql", "postgresql", "mssql":
+		return networkExecute(conn, sqlText, forceReadOnly)
 	}
-	return nil, driverNotImplemented(conn.Type)
+	return nil, unsupportedType(conn.Type)
 }
 
 func (a *App) testConnection(conn Connection) map[string]any {
 	switch conn.Type {
 	case "sqlite":
 		return sqliteTestConnection(conn)
+	case "mysql", "postgresql", "mssql":
+		return networkTestConnection(conn)
 	}
-	return map[string]any{"ok": false, "error": fmt.Sprintf("骨架版暂未实现 %s 驱动（当前仅 SQLite）", conn.Type)}
+	return map[string]any{"ok": false, "error": unsupportedType(conn.Type).Error()}
 }
 
 // ---------- HTTP 工具 ----------

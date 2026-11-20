@@ -71,6 +71,8 @@ func isProjectRoot(d string) bool {
 }
 
 func main() {
+	defer guardPanic()
+
 	defaultPort := 3820
 	if v := os.Getenv("PORT"); v != "" {
 		if p, err := strconv.Atoi(v); err == nil {
@@ -87,6 +89,9 @@ func main() {
 	if projectRoot == "" {
 		projectRoot = resolveRoot()
 	}
+	// 日志先于一切：窗口版没有控制台，日志文件是唯一排障入口。
+	setupLogging(resolveDataDir(projectRoot))
+	log.Printf("根目录: %s", projectRoot)
 	if !hasFrontend(projectRoot) {
 		log.Printf("警告: %s 下没有 public/index.html，界面将无法加载", projectRoot)
 	} else if !isProjectRoot(projectRoot) {
@@ -97,9 +102,10 @@ func main() {
 
 	if !*headless {
 		// 桌面窗口模式：窗口直接从 Assets.Handler 取页面与 /api，不监听端口。
+		guiMode = true
 		if err := runDesktop(app); err != nil {
 			app.Shutdown()
-			log.Fatalf("桌面窗口启动失败: %v", err)
+			fatalExit("桌面窗口启动失败: %v\n（若为 WebView2 控制器创建失败，请把程序放到普通目录或用安装包运行）", err)
 		}
 		// 窗口关闭后（Run 返回）清理推理子进程。
 		app.Shutdown()
@@ -119,6 +125,7 @@ func runHTTP(app *App, projectRoot string, port int, openBrowser bool) {
 	url := fmt.Sprintf("http://127.0.0.1:%d", actualPort)
 
 	srv := &http.Server{Handler: app.Handler()}
+	log.Printf("HTTP 模式已启动: %s", url)
 
 	fmt.Printf("AI 数据库管家（Go 骨架版）已启动: %s\n", url)
 	fmt.Printf("  项目根目录: %s\n", projectRoot)
