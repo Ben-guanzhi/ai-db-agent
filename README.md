@@ -169,13 +169,17 @@ ai-db-agent/
 
 | 模型 | 体积 | 定位 | 实测 |
 |------|------|------|------|
-| **Qwen3-4B**（推荐放入 models/） | 2.33GB | 🎯 快速档首选：比 2.5-3B 新一代，工具调用显著更强 | 单工具调用 **1.8s**（2.5-3B 需 ~10s）；简单任务 38s |
-| Qwen2.5-3B | 1.96GB | 快速档备选 | 简单任务 24s |
-| Qwen2.5-7B | 4.36GB | 深度档：质量最佳 | 复杂分析 112-153s |
+| **Qwen3-Coder-30B-A3B**（深度档首选） | 17.28GB | 🎯 MoE：30B 参数每 token 仅激活 3.3B，SQL 专精 | 质量最佳（人均成本/投入产出结构化洞察）；热启动 244s（含 88s prompt 评估），内存占用 13.8GB |
+| Qwen2.5-7B | 4.36GB | 深度档备选：更轻量 | 复杂分析 112-153s |
+| **Qwen3-4B**（快速档） | 2.33GB | 快速档：2.33GB 全量进 4GB 显存 | 单工具调用 **1.8s**；简单任务 38s |
+
+> **MoE 显存策略**：Qwen3-Coder-30B-A3B 启动时自动加 `-ot exps=CPU`——48 层注意力 + KV cache 上 GPU（约 3GB），176 个 FFN 专家留 CPU 内存。需要 32GB 内存机器；纯 CPU MoE 实测 2-10 tok/s（首轮冷缓存），低于 Qwen2.5-7B GPU 混合推理，**质量换时间**的选择。
+>
+> **磁盘提示**：三模型共占 24GB，下载请用 `node scripts/download-model.mjs <url> <输出>`（分块 + 断点续传 + 自动重试）。
 
 > **Qwen3 注意事项**：Qwen3 是思维链模型，推理默认写进 `reasoning_content`（正文为空）。本应用已自动注入 `chat_template_kwargs: {enable_thinking: false}` 关闭思考模式——Agent 场景下思考是纯浪费（实测工具调用从 6.2s 失败 → 1.8s 成功）。
 
-优化手段：① 表结构由服务端直接注入系统消息，砍掉 `get_schema` 整轮 LLM 往返（每轮省 30-60s@7B）；② 复杂度自动路由——简单任务走小模型秒回、复杂分析走 7B 深度（规则匹配，`assessComplexity` 8/8 断言通过）；③ 快速档模型按优先级识别 `qwen3 > 4b > 3b/1.5b`；④ 提示词强制多指标合并单 SQL + 回答限 200 字。
+优化手段：① 表结构由服务端直接注入系统消息，砍掉 `get_schema` 整轮 LLM 往返（每轮省 30-60s@7B）；② 复杂度自动路由——简单任务走小模型秒回、复杂分析走 **Coder MoE 深度**（规则匹配，`assessComplexity` 8/8 断言通过）；③ 深度档优先级 `coder > 7b/8b`，快速档 `qwen3 > 4b > 3b/1.5b`；④ 提示词强制多指标合并单 SQL + 回答限 200 字。
 
 基准测试命令：`node scripts/bench-engine.mjs --model models/xxx.gguf --gpu false --tokens 48`
 

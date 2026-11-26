@@ -25,7 +25,9 @@ const SERVER_EXE = path.join(BIN_DIR, 'llama-server.exe');
 const MODELS_DIR = path.join(__dirname, '..', '..', 'models');
 const IDLE_KILL_MS = 10 * 60 * 1000;
 const PORT_RANGE_START = 39301; // 避开常用端口段
-const NGL_LADDER = [99, 16, 8, 4, 0]; // 显存不足时逐级回退
+const NGL_LADDER = [99, 16, 0]; // 显存不足时逐级回退
+// MoE 模型专用：注意力/KV 上 GPU，专家(-ot exps=CPU)留内存，显存压力小得多
+const MOE_NGL_LADDER = [99, 24, 0]; // 17GB mlock 冷加载 3-5 分钟/次，阶梯精简避免 20 分钟级别的重试链
 
 let proc = null;          // llama-server 子进程
 let port = null;          // 实际监听端口
@@ -99,8 +101,20 @@ async function ensureRunning(llmCfg) {
   startingPromise = (async () => {
     if (!binaryExists()) throw new Error(`llama-server 二进制缺失: ${SERVER_EXE}`);
 
+    // RAM 预检：MoE 模型 mlock 需要大量可用内存，不足时立即给出明确指引而不是 10 分钟超时
+    const os = require('node:os');
+    const freeGB = os.freemem() / 1024 ** 3;
+    const modelSizeGB = fs.statSync(modelPath).size / 1024 ** 3;
+    const isMoePath = /a3b|a2b|moe/i.test(path.basename(modelPath));
+    const needGB = isMoePath ? modelSizeGB * 0.8 + 3 : modelSizeGB + 2;
+    if (freeGB < needGB) {
+      throw new Error(`可用内存不足（${freeGB.toFixed(1)}GB，需约 ${needGB.toFixed(1)}GB）。${isMoePath ? '建议关闭大内存应用，或在设置中改用 Qwen2.5-7B 深度档' : '请关闭部分应用后重试'}`);
+    }
+
     let lastError = null;
-    for (const ngl of NGL_LADDER) {
+    const isMoe = isMoePath;
+    const ladder = isMoe ? MOE_NGL_LADDER : NGL_LADDER;
+    for (const ngl of ladder) {
       try {
         const p = await launch(modelPath, ngl);
         nglUsed = ngl;
@@ -127,6 +141,8 @@ async function ensureRunning(llmCfg) {
 
 async function launch(modelPath, ngl) {
   const portP = await findFreePort();
+  const base = path.basename(modelPath);
+  const isMoe = /a3b|a2b|moe/i.test(base); // MoE 模型（如 Qwen3-Coder-30B-A3B）
   const args = [
     '--model', modelPath,
     '--port', String(portP),
@@ -135,14 +151,23 @@ async function launch(modelPath, ngl) {
     '-ngl', String(ngl),
     '--no-webui',
     '--jinja', // 启用 Jinja 模板 → 支持 OpenAI tools API（函数调用）
+    // CPU 推理优化（实测：僵尸进程防复发 + mlock 防换页 + 12 线程，244s → 20s）
+    '--load-mode', 'mlock',
+    '-t', String(require('node:os').cpus().length),
+    '-tb', String(require('node:os').cpus().length),
   ];
+  if (isMoe) {
+    // MoE 显存策略：注意力层 + KV cache 全部上 GPU（约 3GB），176 个 FFN 专家留 CPU RAM。
+    args.push('-ot', 'exps=CPU'); // 专家留CPU（KV 量化 q8_0 在 4GB 显存上会导致分配失败，勿加）
+  }
   proc = spawn(SERVER_EXE, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  try { fs.writeFileSync(PID_FILE, String(proc.pid)); } catch { /* ignore */ }
   proc.stdout.on('data', () => {});
   proc.stderr.on('data', () => {});
-  proc.on('exit', () => { if (proc) { proc.killed = true; } proc = null; port = null; });
+  proc.on('exit', () => { if (proc) { proc.killed = true; } proc = null; port = null; try { fs.rmSync(PID_FILE, { force: true }); } catch { /* ignore */ } });
 
   // 等待健康（模型加载最多 180s，7B 全量 CPU 加载更慢）
-  const deadline = Date.now() + 180000;
+  const deadline = Date.now() + 600000; // 17GB mlock 冷加载可能超 5 分钟
   while (Date.now() < deadline) {
     if (appClosing) throw new Error('应用正在关闭');
     if (!proc || proc.exitCode !== null) {
@@ -153,7 +178,7 @@ async function launch(modelPath, ngl) {
     await new Promise((r) => setTimeout(r, 800));
   }
   await stop('健康检查超时');
-  throw new Error('NGL_RETRY: llama-server 健康检查超时（180s）');
+  throw new Error('NGL_RETRY: llama-server 健康检查超时（600s）');
 }
 
 async function findFreePort() {
@@ -168,6 +193,25 @@ async function findFreePort() {
     if (free) return p;
   }
   throw new Error('无可用端口');
+}
+
+/** 清理孤儿 llama-server：不是本模块管理的进程（应用重启后遗留） */
+async function killOrphanServers() {
+  try {
+    const { execFileSync } = require('node:child_process');
+    // wmic 查询 llama-server 进程及其命令行，只杀加载我们 models 目录的
+    const out = execFileSync('wmic', ['process', 'where', "name='llama-server.exe'", 'get', 'ProcessId,CommandLine', '/format:list'], { encoding: 'utf8', timeout: 10000 });
+    const blocks = out.split(/\r?\n\r?\n/).filter((b) => b.includes('llama-server.exe'));
+    for (const block of blocks) {
+      const cmdline = (block.match(/CommandLine=(.*)/) || [])[1] || '';
+      const pid = (block.match(/ProcessId=(\d+)/) || [])[1];
+      if (pid && cmdline.includes(MODELS_DIR)) {
+        try { process.kill(Number(pid), 'SIGKILL'); console.warn('[llamaserver] 清理孤儿进程 PID ' + pid); } catch { /* 已退出 */ }
+      }
+    }
+  } catch { /* wmic 不可用或查询失败，跳过 */ }
+  // 等待端口释放
+  await new Promise((r) => setTimeout(r, 800));
 }
 
 function scheduleIdleKill() {
@@ -201,11 +245,22 @@ function status() {
   };
 }
 
-// 应用退出时清理子进程
+// 应用退出时清理子进程（正常退出路径）
 process.on('exit', () => { appClosing = true; if (proc) try { proc.kill(); } catch { /* ignore */ } });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => { appClosing = true; if (proc) try { proc.kill(); } catch { /* ignore */ } process.exit(0); });
 }
+// 启动时清理：应用重启遗留的孤儿进程（用 PID 文件精确识别——只杀自己上次启动的那个引擎）
+const PID_FILE = path.join(BIN_DIR, 'llamaserver.pid');
+try {
+  if (fs.existsSync(PID_FILE)) {
+    const lastPid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
+    if (lastPid && !isReady()) {
+      try { process.kill(lastPid, 'SIGKILL'); console.warn('[llamaserver] 清理上次遗留的引擎进程 PID ' + lastPid); } catch { /* 已退出 */ }
+    }
+    fs.rmSync(PID_FILE, { force: true });
+  }
+} catch { /* ignore */ }
 
 /**
  * 与 llm.chat 同签名：通过 OpenAI 兼容协议调用 llama-server。

@@ -73,6 +73,8 @@ UPX_PACK=1 BUNDLE_ENGINE=1 ./scripts/build-installer.sh   # 完整安装包
 - 推理引擎托管 `llamaserver.go`：子进程启动、`/health` 探测、显存不足逐级降层（99→16→8→4→0）、空闲 10 分钟回收、退出清理
 - 模型模式：`llamaserver`（真实推理）与 `demo`（确定性演示引擎，零依赖）
 - 桌面壳 `gui.go`（Wails v3）：单实例（第二次启动把已有窗口拉到前台）、关闭窗口时清理推理子进程
+- 执行上限：单条 SQL 超过 60s 自动中止并返回中文提示；查询结果最多回传 5000 行，
+  超出部分丢弃并带 `truncated: true`（四种驱动一致，`query_limits.go`）
 - 前端静态托管、异步对话任务（`/api/chat` → 轮询 `/api/chat/turn/:id`）、同步兼容端点 `/api/chat/sync`
 
 ## 真实实例联调

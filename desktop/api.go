@@ -433,6 +433,9 @@ func (a *App) handleQuery(w http.ResponseWriter, r *http.Request) {
 	if result.Changes != nil {
 		res["changes"] = *result.Changes
 	}
+	if result.Truncated {
+		res["truncated"] = true
+	}
 	writeJSON(w, 200, res)
 }
 

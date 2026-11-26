@@ -187,7 +187,8 @@ func networkExecute(c Connection, sqlText string, forceReadOnly bool) (*QueryRes
 	}
 	defer db.Close()
 
-	ctx := context.Background()
+	ctx, cancel := queryContext()
+	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -203,12 +204,13 @@ func networkExecute(c Connection, sqlText string, forceReadOnly bool) (*QueryRes
 
 	trimmed := strings.TrimSpace(sqlText)
 	if isQuerySQL(trimmed) {
-		return queryRows(ctx, conn, trimmed)
+		res, err := queryRows(ctx, conn, trimmed)
+		return res, queryErrText(err, ctx)
 	}
 
 	res, err := conn.ExecContext(ctx, trimmed)
 	if err != nil {
-		return nil, err
+		return nil, queryErrText(err, ctx)
 	}
 	changes, _ := res.RowsAffected()
 	return &QueryResult{Rows: []map[string]any{}, RowCount: int(changes), Fields: []string{}, Changes: &changes}, nil

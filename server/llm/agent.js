@@ -93,10 +93,14 @@ function pickModelFile(cfg, tier) {
   const dir = path.join(__dirname, '..', '..', 'models');
   const models = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.gguf'));
   if (!models.length) return cfg.modelFile;
-  // 深度档：优先 7B/8B 级；快速档：按优先级 qwen3 > 4b > 3b/1.5b（4B 是 4GB 显存下能全量进 GPU 的最优新一代模型）
   const bySize = [...models].sort((a, b) => fs.statSync(path.join(dir, b)).size - fs.statSync(path.join(dir, a)).size);
-  const big = models.find((f) => /7b|8b|14b|32b/i.test(f)) || bySize[0];
-  const notBig = (f) => f !== big;
+  const notBig = (f) => !/7b|8b|14b|32b|coder/i.test(f);
+  // 深度档：优先 Coder（SQL 专精，MoE 速度快）> 通用大模型（7B/8B）> 最大文件
+  const big =
+    models.find((f) => /coder/i.test(f)) ||
+    models.find((f) => /7b|8b|14b|32b/i.test(f)) ||
+    bySize[0];
+  // 快速档：按优先级 qwen3 > 4b > 3b/1.5b（排除深度档已占用的文件）
   const small =
     models.find((f) => /qwen3/i.test(f) && notBig(f)) ||
     models.find((f) => /4b/i.test(f) && notBig(f)) ||

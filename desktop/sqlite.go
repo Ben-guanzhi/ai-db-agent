@@ -16,6 +16,8 @@ type QueryResult struct {
 	RowCount int              `json:"rowCount"`
 	Fields   []string         `json:"fields"`
 	Changes  *int64           `json:"changes,omitempty"`
+	// Truncated 表示结果超过 maxResultRows 被截断（RowCount 是实际返回行数）。
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 type ColumnDef struct {
@@ -102,7 +104,8 @@ func sqliteExecute(conn Connection, sqlText string, forceReadOnly bool) (*QueryR
 	}
 	defer db.Close()
 
-	ctx := context.Background()
+	ctx, cancel := queryContext()
+	defer cancel()
 	c, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -117,13 +120,14 @@ func sqliteExecute(conn Connection, sqlText string, forceReadOnly bool) (*QueryR
 
 	trimmed := strings.TrimSpace(sqlText)
 	if isQuerySQL(trimmed) {
-		return queryRows(ctx, c, trimmed)
+		res, err := queryRows(ctx, c, trimmed)
+		return res, queryErrText(err, ctx)
 	}
 
 	var before, after int64
 	_ = c.QueryRowContext(ctx, "SELECT total_changes() AS n").Scan(&before)
 	if _, err := c.ExecContext(ctx, trimmed); err != nil {
-		return nil, err
+		return nil, queryErrText(err, ctx)
 	}
 	_ = c.QueryRowContext(ctx, "SELECT total_changes() AS n").Scan(&after)
 	changes := after - before
@@ -142,7 +146,13 @@ func queryRows(ctx context.Context, c *sql.Conn, sqlText string) (*QueryResult, 
 		return nil, err
 	}
 	out := make([]map[string]any, 0, 16)
+	truncated := false
 	for rows.Next() {
+		// rows.Next() 已经说明还有行，不再扫描：读到上限即认定为截断。
+		if len(out) >= maxResultRows {
+			truncated = true
+			break
+		}
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
 		for i := range vals {
@@ -168,7 +178,7 @@ func queryRows(ctx context.Context, c *sql.Conn, sqlText string) (*QueryResult, 
 	if len(out) == 0 {
 		fields = []string{}
 	}
-	return &QueryResult{Rows: out, RowCount: len(out), Fields: fields}, nil
+	return &QueryResult{Rows: out, RowCount: len(out), Fields: fields, Truncated: truncated}, nil
 }
 
 func quoteIdent(name string) string {
