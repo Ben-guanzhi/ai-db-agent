@@ -1,196 +1,213 @@
-# AI 数据库管家（ai-db-agent）
+# AI 数据库管家 · Agent Runtime v2
 
-以 **AI 为主体**的本地数据库操作客户端：用自然语言对话操作数据库，数据库连接是给 AI 使用的资源。
+以 **Agent Core 为中枢**的本地数据智能体：数据库客户端作为**可插拔能力方**接入，
+既可以让 Agent 当宿主管理多个库（拓扑 A），也可以把 Agent 嵌进你自己的数据库工具（拓扑 B）。
 
-**核心特性：模型只能来自本地部署的开源大模型** —— 代码层强制只允许 localhost / 内网地址，无法配置任何云端 API。
-
-![界面](docs/screenshot.png)
+模型只来自本机部署的开源大模型（llama.cpp Vulkan 托管子进程），代码层没有云端 API 入口。
 
 ```
-┌─────────────┬──────────────────────────┬───────────────┐
-│ 数据库连接   │  AI 对话（自然语言操作）   │ 表结构 / SQL   │
-│ · 只读 🔒   │  「统计各部门平均薪资」     │ 控制台 / 日志  │
-│ · 读写 ✏️   │  → AI 读表结构 → 写 SQL    │               │
-│             │  → 权限守卫 → 执行 → 解读   │               │
-└─────────────┴──────────────────────────┴───────────────┘
+拓扑 A（Agent as Hub）                         拓扑 B（Agent as SDK）
+┌─────────────────────────┐                  ┌─────────────────────────┐
+│  Agent Core             │                  │  你的数据库客户端         │
+│  ├ Agent Loop           │                  │  ├ 自己的连接与权限        │
+│  ├ Router / Memory      │◄── Provider ────►│  ├ 自己的确认 UI          │
+│  ├ Guard Pipeline       │    Protocol      │  └ AgentClient（10 行）  │
+│  ├ Tool Registry        │                  └──────────┬──────────────┘
+│  └ Provider Manager     │                             │ 回调执行
+└───┬────────┬────────┬───┘                  ┌──────────▼──────────────┐
+    │        │        │                      │  Agent 只做编排与解读     │
+ SQLite   stdio     HTTP / MCP               │  执行权始终在客户端        │
+ (内置)   子进程    远程客户端                 └─────────────────────────┘
 ```
+
+## v1 → v2 的关键变化
+
+| 维度 | v1 | v2 |
+|------|----|----|
+| 主体 | 数据库工具 + 内嵌 AI | Agent Core 为中枢，数据库是能力方 |
+| 数据库层 | 硬编码 4 种驱动 | Provider Protocol：内置 / stdio / HTTP / MCP |
+| 工具集 | 固定 `get_schema` / `run_sql` | 动态发现，按数据源命名空间装配 |
+| 安全 | 单文件守卫绑死 Agent | 可插拔守卫管道 + Provider 钩子 + 确认令牌 |
+| 接入方向 | 单向 | 双向（Agent 挂载客户端 / 客户端嵌入 Agent） |
 
 ## 快速开始
 
 ```powershell
 cd D:\tools\db\ai-db-agent
 npm install          # 已安装
-npm run seed         # 初始化演示数据库 data/demo.sqlite（已执行）
-npm start            # 启动服务 → http://127.0.0.1:3820
+npm run seed         # 初始化 data/demo.sqlite（会重置演示数据）
+npm start            # http://127.0.0.1:3820
 ```
 
-打开浏览器访问 **http://127.0.0.1:3820**，左侧已预置「本地演示库（只读）」连接，直接对话即可。
+打开界面后左侧已迁移 v1 的演示库连接；勾选数据源即可提问，例如：
 
-## 两种模型模式
+- 「看看有哪些表」
+- 「统计各部门人数和平均薪资」
+- 「查一下周婷的职位和薪资」
+- 「给研发部每人涨薪 10%」（读写模式，会签发确认令牌）
 
-### 1. 真实推理（GPU 加速 · 默认）
+`data/config.json` 中 v1 的 `connections` 会自动迁移为内置 Provider（id 保持不变）。
 
-应用内置 llama.cpp 官方 **Vulkan** 构建作为托管子进程（`bin/llamaserver/`），通过 OpenAI 兼容协议与本机回环端口通信：
+## 数据源接入（拓扑 A）
 
-- 设置界面选择「**真实推理（GPU 加速）**」→ 选模型 → 保存。首次对话自动拉起 llama-server，空闲 10 分钟自动停止。
-- **显存自动适配**：默认全量 GPU 卸载；显存不足时自动逐级降低 GPU 层数（99 → 16 → 8 → 4 → 0），极端情况回退纯 CPU。
-- 4GB 显存 + 7B 模型实测：16/29 层进 GPU，端到端 ~211s（质量最佳但混合推理提速有限）；**3B 模型全量进 GPU，端到端 18-26s（推荐）**。
-- 手动添加模型：把 .gguf 文件放入 `models/` 目录后刷新页面。
+界面「＋ 接入」支持四种方式，CLI/API 等价：
 
-### 2. 演示模式（零依赖）
+| 方式 | 适用场景 | 配置 |
+|------|---------|------|
+| **内置** | SQLite / MySQL / PostgreSQL / SQL Server | 连接参数 |
+| **stdio** | 外部 CLI 客户端，每 Provider 一个进程 | `cmd` + `args`（按行 JSON 协议） |
+| **HTTP** | 常驻客户端或远程客户端 | `url`，实现 `POST /rpc` + `GET /health` |
+| **MCP** | 现成 MCP 数据库 Server，零改造 | `cmd`/`url`，适配器自动翻译 |
 
-无需安装任何大模型。内置确定性规则引擎，完整演示 Agent 工具调用流程：
-读表结构 → 生成 SQL → 权限守卫 → 执行 → 解读结果。适合先体验交互和权限机制。
+```bash
+# 内置
+curl -X POST http://127.0.0.1:3820/api/providers -H "Content-Type: application/json" -d '{
+  "kind":"builtin","name":"演示库","type":"sqlite","mode":"readonly",
+  "config":{"database":"D:/tools/db/ai-db-agent/data/demo.sqlite"}
+}'
 
-> **引擎说明**：应用只内置 llama.cpp Vulkan 一种推理引擎（实测在老驱动上稳定、无需安装其他软件）。vLLM/Ollama 等外部引擎已移除支持——纯 CPU 下它们与内置引擎速度相同，无收益。
+# 外部客户端（stdio）
+curl -X POST http://127.0.0.1:3820/api/providers -H "Content-Type: application/json" -d '{
+  "kind":"stdio","name":"我的客户端","mode":"readonly",
+  "config":{"cmd":"node","args":["scripts/fixtures/stdio-provider.js","data/demo.sqlite"]}
+}'
 
-## 数据库连接与 AI 操作权限
+# 现成 MCP Server
+curl -X POST http://127.0.0.1:3820/api/providers -H "Content-Type: application/json" -d '{
+  "kind":"mcp","name":"PG MCP","mode":"readonly","dialect":"postgres",
+  "config":{"transport":"stdio","cmd":"npx","args":["-y","@modelcontextprotocol/server-postgres","$PG_URL"]}
+}'
+```
 
-每个连接可独立设置 AI 操作权限，新建连接时选择：
+### Provider Protocol
 
-| 模式 | AI 能做什么 | 防护机制 |
-|------|------------|---------|
-| 🔒 **只读** | 仅 SELECT / SHOW / EXPLAIN / PRAGMA 读 等查询 | ① SQL 守卫逐条审查 ② 驱动层会话级只读（SQLite `PRAGMA query_only`、MySQL `SET SESSION TRANSACTION READ ONLY`、PG `BEGIN READ ONLY`） |
-| ✏️ **读写** | 查询 + INSERT/UPDATE/DELETE/CREATE 等 | 普通写操作按「安全选项」可要求逐条确认；破坏性语句（DROP/TRUNCATE/ALTER DROP）强制确认 |
+与 MCP 的 tools/resources 语义兼容，补充能力协商与确认令牌：
 
-**始终拦截**（任何模式都不放行）：`GRANT` / `REVOKE` / `DROP DATABASE` / `DROP SCHEMA` / 无法识别的语句。
-**绕过防护的手段已封堵**：字符串内分号不会被误切分（`'a;b'`）、注释前缀、CTE 内藏写语句（`WITH ... DELETE`）、PRAGMA 写值等。
+```jsonc
+// 能力协商
+{ "method": "provider.hello", "params": { "id": "...", "dialect": "postgres",
+  "capabilities": { "schema": true, "execute": true, "explain": true,
+                    "modes": ["readonly"], "maxRows": 200, "timeoutMs": 30000 },
+  "tools": [ /* 相对工具定义 */ ] } }
 
-## 安全机制（四层纵深防御）
+// schema（带版本，304 语义）
+{ "method": "db.schema", "params": { "since": "v17" } }
+{ "result": { "notModified": true, "version": "v17" } }
+
+// 执行（写操作必须带令牌）
+{ "method": "db.execute", "params": {
+  "sql": "UPDATE ...", "purpose": "把部门 A 预算上调 10%",
+  "confirmToken": "c-9f3a", "mode": "readwrite" } }
+
+// 主动事件
+{ "method": "notify", "params": { "event": "schema_changed" | "conn_lost" | "mode_changed" } }
+```
+
+传输绑定：`inproc`（进程内函数调用）、`stdio`（每 Provider 一个子进程）、`http`（远程/常驻）。
+
+## 守卫管道（4 层可插拔）
 
 ```
-用户请求 → ① LLM 白名单(仅本地) → ② Agent 工具沙箱 → ③ SQL 权限守卫 → ④ 驱动层只读会话 → 数据库
+用户请求 → Agent 语义守卫 → Provider 领域守卫 → 资源护栏（单语句 / LIMIT / 超时）
+        → 确认令牌 → 驱动层只读会话 → 数据库
 ```
 
-1. **模型白名单**：无法连接任何云端 LLM。
-2. **工具最小化**：AI 只有 `get_schema` 和 `run_sql` 两个工具，不能触碰文件系统/网络/配置。
-3. **SQL 权限守卫**（`server/db/guard.js`）：语句切分感知引号/注释 → 逐条分类 → 按连接模式放行/拦截/要求确认。读写模式下写 SQL 弹确认框，用户可逐条批准或拒绝。
-4. **驱动层兜底**：只读连接即使守卫漏判，数据库会话本身也只读。密码不明文返回前端（API 响应剥离），编辑时留空即保留原密码。
+- **语义守卫**：语句切分感知引号/注释；只读拦截；`GRANT/REVOKE/DROP DATABASE` 始终拦截；CTE 写、PRAGMA 写、字符串注入均封堵。
+- **Provider 钩子**：数据源可注入自己的规则（表级禁写、必须写 purpose、仅允许某些动词）。
+- **资源护栏**：一次一条语句；查询自动注入 `LIMIT`（SQLite/MySQL/PG），MSSQL 用 `TOP` 包裹；超时终止等待。
+- **确认令牌**：写操作签发 `c-...` 一次性令牌，绑定数据源 + SQL 指纹 + 5 分钟有效期；Provider 执行前消费，重放/篡改/换库均拒绝。
 
-## 支持的数据库
+## 拓扑 B：把 AI 嵌入你的客户端
 
-| 类型 | 驱动 | 连接参数 |
-|------|------|---------|
-| SQLite | node:sqlite（内置，零依赖） | 数据库文件路径 |
-| MySQL / MariaDB | mysql2 | host / port / user / password / database |
-| PostgreSQL | pg | host / port / user / password / database |
-| SQL Server | mssql | host / port / user / password / database |
+```js
+import { AgentClient } from '@ai-db-agent/sdk';
 
-## 界面功能
+const agent = new AgentClient({ server: 'http://127.0.0.1:3820' });
+agent.onExecute(async (req) => {                 // Agent 回调到这里
+  const ok = await myGuiApp.confirmDialog(req.sql, req.purpose);
+  if (!ok) return { status: 'rejected' };
+  return myGuiApp.runSql(req.sql);               // 客户端自己的连接与权限
+});
+await agent.connect();
+const result = await agent.chat('统计各部门平均薪资', { connection: myGuiApp.currentConn });
+```
 
-- **左侧 · 连接管理**：新建/选择连接，一键「测试连接」，权限徽章直观显示只读/读写。
-- **中间 · AI 对话**：自然语言操作数据库；AI 每一步（读结构 / 执行 SQL / 被拦截 / 待确认）都展示执行轨迹；写操作弹确认框。
-- **右侧 · 检查器**：
-  - 表结构：表/视图、列、类型、主键、行数（AI 写操作后自动刷新）；
-  - SQL 控制台：手动执行 SQL（同样受守卫保护，只读连接写语句 403）；
-  - 操作日志：最近 50 条操作记录。
+回调服务只监听回环；连接密码不出客户端，Agent 只拿到 `dialect / mode / schema`。
+完整示例：`sdk/examples/embed-in-cli`（可运行）、`sdk/examples/embed-in-gui`（Electron 片段）。
 
-## REST API 一览
+## REST / 事件 API
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET/PUT | `/api/llm` | 读取/更新模型配置 |
-| POST | `/api/llm/detect` | 探测本地模型服务 |
-| GET/PUT | `/api/security` | 安全选项（写确认开关） |
-| GET/POST | `/api/connections` | 连接列表/新建 |
-| PUT/DELETE | `/api/connections/:id` | 编辑/删除连接 |
-| POST | `/api/connections/test` | 测试连接 |
-| GET | `/api/connections/:id/schema` | 表结构 |
-| POST | `/api/connections/:id/query` | SQL 控制台执行 |
-| POST | `/api/chat` | AI 对话（异步：立即返回 turnId） |
-| GET | `/api/chat/turn/:id` | 轮询对话任务状态与结果 |
-| POST | `/api/chat/sync` | AI 对话（同步兼容模式，测试用） |
-| POST | `/api/chat/confirm` | 写操作确认（approve/reject） |
-| POST | `/api/chat/reset` | 清空会话 |
-| GET | `/api/engine/status` | 内置引擎状态（是否已加载模型） |
-| GET | `/api/engine/models` | 列出 models/ 模型与可导入的 Ollama 模型 |
-| POST | `/api/engine/import` | 从 Ollama blobs 导入 GGUF |
-| POST | `/api/engine/add-local` | 导入本地 GGUF 文件 |
-| DELETE | `/api/engine/models/:file` | 删除模型文件 |
-| POST | `/api/engine/unload` | 卸载已加载模型释放内存 |
-| GET | `/api/llamaserver/status` | GPU 加速托管子进程状态 |
-| POST | `/api/llamaserver/start` | 预启动 llama-server |
-| POST | `/api/llamaserver/stop` | 停止 llama-server |
+| GET/POST | `/api/providers` | 数据源列表 / 接入 |
+| PUT/DELETE | `/api/providers/:id` | 编辑（空密码保留原值）/ 移除 |
+| POST | `/api/providers/test` | 测试未保存的接入配置 |
+| GET | `/api/providers/:id/schema` | 表结构（带版本） |
+| GET | `/api/providers/:id/tools` | 能力协商结果 + 工具 |
+| POST | `/api/providers/:id/query` | 控制台执行（同样过守卫） |
+| POST | `/api/providers/:id/explain` | EXPLAIN 预检 |
+| GET | `/api/tools` · `/api/guard/pipeline` | 动态工具清单 / 守卫拓扑 |
+| GET | `/api/audit` | 审计日志（AI / 控制台 / SDK） |
+| POST | `/api/chat` | 发起一轮（立即返回 turnId） |
+| GET | `/api/chat/turn/:id` | 轮询进度与结果 |
+| POST | `/api/chat/confirm` | 批准/拒绝写操作（令牌） |
+| POST | `/api/chat/reset` · GET `/api/chat/state` | 会话管理 |
+| GET | `/api/events/:channel` | SSE：进度、schema_changed、conn_lost |
+| POST | `/agent/clients` · `/agent/chat` | 拓扑 B 客户端注册 / 发起对话 |
+| GET | `/agent/turn/:id` · `/agent/events/:sessionId` | 拓扑 B 结果与事件 |
+| POST | `/agent/result` | 异步回调结果回传 |
+| GET/PUT | `/api/llm` · `/api/security` | 模型与安全设置 |
+| GET/POST | `/api/engine/*` · `/api/llamaserver/*` | 本地推理引擎状态与管理 |
 
-## 项目结构
+## 模型与性能
+
+- **演示模式（默认）**：零依赖规则引擎，完整跑通协议、守卫、确认与两种拓扑。适合先体验与自动化测试。
+- **真实推理**：内置 llama.cpp 官方 **Vulkan** 构建（`bin/llamaserver/`）作为托管子进程，仅监听回环；显存不足自动逐级降低 GPU 层数（99 → 16 → 0），空闲 10 分钟自动停止。
+- **复杂度路由**：简单查询走小模型（Qwen3-4B），分析类任务走深度档（7B / Coder MoE），单轮内热切换。
+- **Schema 前置注入**：服务端直接读表结构放进系统消息，省掉 `get_schema` 整轮 LLM 往返。
+- **Qwen3 注意**：思维链模型默认把推理写入 `reasoning_content`，应用已注入 `enable_thinking: false`。
+
+实测（i7-8750H / GTX 1050 Ti 4GB）：3B 全量 GPU 端到端 18–26s；7B 混合推理约 211s；
+Qwen3-Coder-30B-A3B（`-ot exps=CPU`）质量最佳但需要 32GB 内存。模型放入 `models/` 后在设置中选择。
+
+## 目录结构
 
 ```
 ai-db-agent/
-├─ server/
-│  ├─ index.js            # Express 服务 + REST API（对话为异步任务模式）
-│  ├─ config.js           # 配置存储（data/config.json）
-│  ├─ db/
-│  │  ├─ guard.js         # SQL 权限守卫（核心安全层）
-│  │  ├─ index.js         # 驱动注册表
-│  │  └─ drivers/         # sqlite / mysql / postgres / mssql
-│  └─ llm/
-│     ├─ index.js         # provider 分发（demo | llamaserver）
-│     ├─ tool-parse.js    # 内联工具调用解析（正文 JSON 兜底）
-│     ├─ llamaserver.js   # llama-server 托管（Vulkan GPU + 显存自适应）
-│     └─ agent.js         # Agent 循环（工具调用托管 + 确认流程）
-│     └─ demo-agent.js    # 演示模式规则引擎
-├─ public/index.html      # 前端单页（无构建步骤）
-├─ bin/llamaserver/       # llama.cpp b12547 官方 Vulkan 构建（推理引擎二进制）
-├─ models/                # GGUF 模型文件
-├─ scripts/
-│  ├─ seed-demo.js        # 初始化演示数据库（支持指定输出路径）
-│  ├─ smoke-test.mjs      # 冒烟测试（28 项断言）
-│  ├─ bench-engine.mjs    # 引擎基准测试
-│  └─ test-inline-extract.cjs  # 内联工具调用解析单元测试
-└─ data/                  # config.json + demo.sqlite
+├─ ai-agent-core/            # 通用 Agent 运行时（与数据库解耦）
+│  ├─ server.js              # Express 装配与入口
+│  ├─ core/                  # agent-loop / router / memory / confirm / session
+│  ├─ llm/                   # provider 分发 / llamaserver / demo / 内联工具解析
+│  ├─ prompts/               # 10 个提示词模板（md）+ 动态注入
+│  ├─ registry/              # tool-registry / guard-pipeline / provider-manager
+│  ├─ transport/             # inproc / stdio / http / mcp-adapter
+│  ├─ api/                   # hub-routes（A）/ embed-routes（B）/ events（SSE）/ http-kit
+│  └─ infra/                 # config / audit / trace
+├─ providers/                # 内置 Provider：sqlite / mysql / postgres / mssql
+│  └─ _kit/                  # Provider 基类 + 可注入守卫钩子
+├─ sdk/                      # 客户端嵌入 SDK（AgentClient + CallbackServer + 示例）
+├─ public/index.html         # 前端单页（无构建步骤）
+├─ bin/llamaserver/          # llama.cpp Vulkan 构建（不入库）
+├─ models/                   # GGUF 模型（不入库）
+├─ scripts/                  # seed / smoke / fixtures / bench
+├─ docs/ARCHITECTURE.md      # 架构设计与提示词全文
+└─ data/                     # config.json + demo.sqlite + logs/audit.jsonl
 ```
 
-### 还想更快？（引擎选型实测结论）
+## 测试
 
-本机（i7-8750H 6C12T · GTX 1050 Ti 4GB · 驱动 512.77/2022）实测数据：
+```powershell
+npm run smoke     # 42 项：守卫 / 协议 / 四种接入 / 双拓扑
+npm test          # smoke + 内联工具解析 + 内部依赖检查
+```
 
-| 方案 | 实测生成速度 | 结论 |
-|------|-------------|------|
-| **✅ llama-server Vulkan · 3B 全量 GPU（当前推荐）** | **33 tok/s，端到端 18-26s** | 3B 模型完整放进 4GB 显存，速度与质量的最佳平衡 |
-| llama-server Vulkan · 7B（16/29 层 GPU） | 端到端 ~211s | 4GB 显存装不下 7B，13 层落回 CPU，混合推理提速有限；回答质量最佳 |
-| llama-server 官方 CPU 构建（b12547） | ~9.5 tok/s（3B） | 与 node-llama-cpp 同源同上限 |
-| node-llama-cpp CPU · 7B | 5.3 tok/s | 已移除该引擎（保留实测数据供参考） |
-| Ollama CPU | 5.7 tok/s（7B） | 已移除支持 |
-| vLLM | Windows 原生不支持（需 WSL） | 已移除支持 |
+冒烟测试使用隔离的临时数据目录（`AI_DB_AGENT_DATA_DIR`），不会改动真实配置。
 
-**引擎架构（已精简）**：应用只保留 llama.cpp Vulkan 官方构建一种真实推理引擎（`bin/llamaserver/`，托管子进程 + 显存自适应降层），加上零依赖演示模式。外部引擎（Ollama/vLLM/LM Studio）与 node-llama-cpp 进程内引擎已全部移除——实测它们在本机硬件上均无速度优势。
+## 安全与已知边界
 
-**端到端对比**（「统计各部门人数和平均薪资」全 Agent 流程）：7B CPU 191-235s → 3B CPU 90s → **3B GPU 18-26s** → 7B GPU(16层) 211s。
-
-**复杂分析优化**（Schema 前置注入 + 复杂度路由后实测）：
-
-| 任务 | 路由 | 模型 | 实测 | 说明 |
-|------|------|------|------|------|
-| 「查一下周婷的职位和薪资」 | fast | Qwen2.5-3B | **24s** | 单条 SQL 秒回 |
-| 「统计各部门人数和平均薪资」 | deep | 7B | 112s（含首次加载 40s） | 多指标合并单 SQL |
-| 「分析各项目预算使用情况…给出总结」 | deep | 7B | **153s**（热启动，2 条 SQL） | 结构化总结输出 |
-
-**模型推荐（4GB 显存实测）**：
-
-| 模型 | 体积 | 定位 | 实测 |
-|------|------|------|------|
-| **Qwen3-Coder-30B-A3B**（深度档首选） | 17.28GB | 🎯 MoE：30B 参数每 token 仅激活 3.3B，SQL 专精 | 质量最佳（人均成本/投入产出结构化洞察）；热启动 244s（含 88s prompt 评估），内存占用 13.8GB |
-| Qwen2.5-7B | 4.36GB | 深度档备选：更轻量 | 复杂分析 112-153s |
-| **Qwen3-4B**（快速档） | 2.33GB | 快速档：2.33GB 全量进 4GB 显存 | 单工具调用 **1.8s**；简单任务 38s |
-
-> **MoE 显存策略**：Qwen3-Coder-30B-A3B 启动时自动加 `-ot exps=CPU`——48 层注意力 + KV cache 上 GPU（约 3GB），176 个 FFN 专家留 CPU 内存。需要 32GB 内存机器；纯 CPU MoE 实测 2-10 tok/s（首轮冷缓存），低于 Qwen2.5-7B GPU 混合推理，**质量换时间**的选择。
->
-> **磁盘提示**：三模型共占 24GB，下载请用 `node scripts/download-model.mjs <url> <输出>`（分块 + 断点续传 + 自动重试）。
-
-> **Qwen3 注意事项**：Qwen3 是思维链模型，推理默认写进 `reasoning_content`（正文为空）。本应用已自动注入 `chat_template_kwargs: {enable_thinking: false}` 关闭思考模式——Agent 场景下思考是纯浪费（实测工具调用从 6.2s 失败 → 1.8s 成功）。
-
-优化手段：① 表结构由服务端直接注入系统消息，砍掉 `get_schema` 整轮 LLM 往返（每轮省 30-60s@7B）；② 复杂度自动路由——简单任务走小模型秒回、复杂分析走 **Coder MoE 深度**（规则匹配，`assessComplexity` 8/8 断言通过）；③ 深度档优先级 `coder > 7b/8b`，快速档 `qwen3 > 4b > 3b/1.5b`；④ 提示词强制多指标合并单 SQL + 回答限 200 字。
-
-基准测试命令：`node scripts/bench-engine.mjs --model models/xxx.gguf --gpu false --tokens 48`
-
-基准测试命令：`node scripts/bench-engine.mjs --model models/xxx.gguf --gpu false --tokens 48`
-
-**预期速度提升排序**：换 3B 模型（+50%，零风险）≫ 升级显卡驱动走 GPU（4-8 倍，有驱动风险）> 其他引擎替换（≈0，CPU 上限相同）。
-
-覆盖：只读拦截、危险语句拦截、字符串注入切分、CTE 写拦截、PRAGMA 写拦截、连接 CRUD、密码脱敏、Agent 查询/拦截/确认/拒绝全流程。
-
-## 注意事项
-
-- 服务仅监听 `127.0.0.1`，不暴露局域网；配置存于 `data/config.json`（含数据库密码明文，请勿提交到公共仓库或分享该目录）。
-- 演示数据库可随时 `npm run seed` 重置。
-- 生产环境建议：为 AI 单独创建低权限数据库账号，只读连接配只读账号，双保险。
+- 服务仅监听 `127.0.0.1`；`data/config.json` 含数据库密码明文，请勿提交或分享。
+- 生产建议：为 AI 单独建低权限账号；只读数据源配只读账号，形成双保险。
+- 会话、确认令牌与轮次状态保存在内存，重启后清空（配置与审计落盘）。
+- MCP 适配器覆盖 stdio 与简单 HTTP JSON-RPC；依赖 MCP Streamable HTTP/SSE 的 Server 需额外适配。
+- 远程 Provider 以访问令牌（`Authorization: Bearer`）保护，仅用于受信内网。
+- `desktop/` 是 v1 的 Wails 桌面端，未纳入本次重构；本次重设计以 Node Agent Runtime 与 Web 工作台为准。

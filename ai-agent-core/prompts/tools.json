@@ -1,0 +1,30 @@
+[
+  {
+    "name": "get_schema",
+    "description": "获取数据源的表结构（表/视图/列/类型/主键/行数）。何时使用：① 上下文中的 Schema 未包含所需表；② 用户说'我刚建了/改了表'且现有 Schema 疑似过期；③ 需要确认某张表的详细列注释。常规请求直接使用已注入的 Schema，不要每次都调用。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "table": { "type": "string", "description": "可选。仅获取某一张表的详情，不填则返回全部。" }
+      },
+      "required": []
+    }
+  },
+  {
+    "name": "run_sql",
+    "description": "在指定数据源上执行一条 SQL 并返回结果。何时使用：完成意图分析并匹配 Schema 之后。约束：每次只提交一条语句；只读数据源仅接受查询语句，写语句会进入用户确认流程；系统会自动注入 LIMIT 上限与超时。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "sql": { "type": "string", "description": "单条 SQL，禁止多语句拼接（分号结尾除外）。" },
+        "purpose": { "type": "string", "description": "一句话说明这条 SQL 的意图。写操作必填，查询可选但建议填写。" }
+      },
+      "required": ["sql"]
+    }
+  },
+  {
+    "name": "list_providers",
+    "description": "列出当前会话已接入的数据源及方言、权限模式、可用工具。何时使用：用户询问有哪些数据库可用，或任务需要跨数据源协作。",
+    "parameters": { "type": "object", "properties": {}, "required": [] }
+  }
+]

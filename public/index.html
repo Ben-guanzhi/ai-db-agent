@@ -3,694 +3,1283 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI 数据库管家</title>
+<title>AI 数据库管家 · Agent Runtime</title>
 <style>
 :root {
-  --bg: #0f1420; --panel: #161d2e; --panel2: #1c2438; --border: #263150;
-  --text: #e6ebf5; --muted: #8b93a7; --accent: #4f8cff; --accent2: #7c5cff;
-  --ok: #34c77b; --warn: #f0b429; --err: #ef5b6d; --radius: 10px;
+  --bg: #0b0f17;
+  --bg2: #0e1420;
+  --panel: #121a28;
+  --panel2: #172233;
+  --panel3: #1d2a3f;
+  --border: #22304a;
+  --border2: #2c3d5c;
+  --text: #e8eefb;
+  --muted: #8695ad;
+  --dim: #5d6b82;
+  --accent: #3ddc97;
+  --accent2: #46a0ff;
+  --violet: #9d7bff;
+  --warn: #f5b544;
+  --err: #ff6b7d;
+  --radius: 12px;
+  --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
-body { background: var(--bg); color: var(--text); font-family: "Segoe UI", "Microsoft YaHei", sans-serif; height: 100vh; overflow: hidden; font-size: 14px; }
-#app { display: grid; grid-template-columns: 280px 1fr 380px; height: 100vh; }
+html, body { height: 100%; }
+body {
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(70,160,255,.10), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(61,220,151,.07), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 13.5px;
+  overflow: hidden;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #26344d; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #33456a; }
 
-/* ---------- 左栏：连接 ---------- */
-.sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
-.sidebar h2 { font-size: 13px; color: var(--muted); padding: 14px 16px 8px; letter-spacing: 1px; }
-.conn-list { flex: 1; overflow-y: auto; padding: 0 10px; }
-.conn-item { padding: 10px 12px; border-radius: var(--radius); cursor: pointer; margin-bottom: 6px; border: 1px solid transparent; }
-.conn-item:hover { background: var(--panel2); }
-.conn-item.active { background: var(--panel2); border-color: var(--accent); }
-.conn-item .name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.conn-item .meta { font-size: 12px; color: var(--muted); margin-top: 4px; }
-.badge { font-size: 11px; padding: 1px 7px; border-radius: 20px; }
-.badge.ro { background: rgba(52,199,123,.15); color: var(--ok); }
-.badge.rw { background: rgba(240,180,41,.15); color: var(--warn); }
-.side-actions { padding: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+/* ---------- 顶栏 ---------- */
+.topbar {
+  height: 56px; display: flex; align-items: center; gap: 16px;
+  padding: 0 18px; border-bottom: 1px solid var(--border);
+  background: rgba(14,20,32,.85); backdrop-filter: blur(12px);
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .3px; }
+.brand .logo {
+  width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  color: #06101c; font-size: 15px; font-weight: 800;
+}
+.brand small { color: var(--dim); font-weight: 500; font-size: 11px; margin-left: 2px; letter-spacing: 0; }
+.topbar .spacer { flex: 1; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border: 1px solid var(--border); border-radius: 999px; color: var(--muted);
+  font-size: 11.5px; background: rgba(18,26,40,.6); white-space: nowrap;
+}
+.chip b { color: var(--text); font-weight: 600; }
+.chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px rgba(61,220,151,.7); }
+.chip .dot.off { background: var(--dim); box-shadow: none; }
+.chip .dot.err { background: var(--err); box-shadow: 0 0 8px rgba(255,107,125,.6); }
 
-/* ---------- 按钮 ---------- */
-button { cursor: pointer; border: none; border-radius: 8px; font-size: 13px; padding: 8px 14px; background: var(--panel2); color: var(--text); transition: .15s; }
-button:hover { filter: brightness(1.2); }
-button.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; font-weight: 600; }
-button.danger { background: rgba(239,91,109,.15); color: var(--err); }
-button.small { padding: 4px 10px; font-size: 12px; }
-button:disabled { opacity: .5; cursor: not-allowed; }
+/* ---------- 按钮 / 输入 ---------- */
+button {
+  cursor: pointer; border: 1px solid var(--border2); border-radius: 9px;
+  background: var(--panel2); color: var(--text); font-size: 12.5px;
+  padding: 7px 12px; transition: .15s; font-family: inherit;
+}
+button:hover { border-color: #3b5180; background: var(--panel3); }
+button.primary {
+  background: linear-gradient(135deg, rgba(61,220,151,.95), rgba(70,160,255,.95));
+  border: none; color: #05111e; font-weight: 700;
+}
+button.primary:hover { filter: brightness(1.08); }
+button.ghost { background: transparent; }
+button.danger { color: var(--err); border-color: rgba(255,107,125,.35); background: rgba(255,107,125,.08); }
+button.small { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+input, select, textarea {
+  width: 100%; background: #0d1522; border: 1px solid var(--border2);
+  border-radius: 9px; color: var(--text); padding: 8px 10px;
+  font-size: 12.5px; font-family: inherit; outline: none;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--accent2); box-shadow: 0 0 0 3px rgba(70,160,255,.12); }
+textarea { resize: vertical; }
+label { font-size: 11.5px; color: var(--muted); display: block; margin-bottom: 5px; }
+code, .mono { font-family: var(--mono); }
 
-/* ---------- 中栏：AI 聊天 ---------- */
-.chat { display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow: hidden; }
-.chat-header { padding: 12px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--panel); }
-.chat-header .title { font-weight: 700; font-size: 15px; }
-.chat-header .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-.chat-messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-.msg { max-width: 92%; padding: 10px 14px; border-radius: var(--radius); line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
-.msg.user { align-self: flex-end; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; }
-.msg.ai { align-self: flex-start; background: var(--panel2); border: 1px solid var(--border); }
-.msg.sys { align-self: center; font-size: 12px; color: var(--muted); background: transparent; }
-.msg.ai b { color: #9ecbff; }
-.trace { margin-top: 8px; padding: 8px; background: rgba(0,0,0,.25); border-radius: 8px; font-size: 12px; }
-.trace-item { display: flex; gap: 8px; padding: 3px 0; align-items: baseline; }
-.trace-item .t-tag { flex-shrink: 0; color: var(--muted); }
-.trace-item code { font-family: Consolas, monospace; color: #9ecbff; word-break: break-all; }
-.confirm-box { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; background: rgba(240,180,41,.08); }
-.confirm-box .sql { font-family: Consolas, monospace; color: var(--warn); font-size: 12px; margin: 6px 0; white-space: pre-wrap; word-break: break-all; }
-.confirm-box .btns { display: flex; gap: 8px; margin-top: 8px; }
-.chat-input { padding: 14px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 10px; }
-.chat-input textarea { flex: 1; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px 12px; resize: none; height: 64px; font-family: inherit; font-size: 13px; outline: none; }
-.chat-input textarea:focus { border-color: var(--accent); }
+/* ---------- 主布局 ---------- */
+.layout {
+  height: calc(100vh - 56px);
+  display: grid; grid-template-columns: 268px minmax(0,1fr) 392px;
+}
+.panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.panel + .panel { border-left: 1px solid var(--border); }
 
-/* ---------- 右栏：结构 + SQL 控制台 ---------- */
-.inspector { display: flex; flex-direction: column; overflow: hidden; background: var(--panel); }
-.inspector-tabs { display: flex; border-bottom: 1px solid var(--border); }
-.inspector-tabs button { flex: 1; background: transparent; border-radius: 0; padding: 10px; color: var(--muted); border-bottom: 2px solid transparent; }
-.inspector-tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+/* 左：数据源 */
+.providers { background: rgba(14,20,32,.55); }
+.panel-head {
+  padding: 14px 14px 10px; display: flex; align-items: center; justify-content: space-between;
+}
+.panel-head h2 { font-size: 11px; letter-spacing: 1.4px; color: var(--dim); text-transform: uppercase; }
+.provider-list { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+.provider {
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 11px;
+  margin-bottom: 8px; background: var(--panel); cursor: pointer; position: relative;
+  transition: .15s;
+}
+.provider:hover { border-color: var(--border2); background: var(--panel2); }
+.provider.active { border-color: rgba(70,160,255,.55); box-shadow: 0 0 0 1px rgba(70,160,255,.18) inset; }
+.provider .row1 { display: flex; align-items: center; gap: 7px; }
+.provider .name { font-weight: 600; font-size: 13px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider .meta { display: flex; align-items: center; gap: 6px; margin-top: 6px; color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+.provider .status { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.provider .status.off { background: var(--err); }
+.provider .tools-toggle { margin-left: auto; display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 10.5px; }
+.provider input[type=checkbox] { width: auto; accent-color: var(--accent2); }
+.provider .actions { position: absolute; right: 8px; bottom: 6px; display: none; gap: 4px; }
+.provider:hover .actions { display: flex; }
+.provider .err { color: var(--err); font-size: 10.5px; margin-top: 5px; word-break: break-all; line-height: 1.4; }
+.badge { font-size: 10px; padding: 2px 7px; border-radius: 999px; border: 1px solid; line-height: 1.4; }
+.badge.ro { color: var(--accent); border-color: rgba(61,220,151,.35); background: rgba(61,220,151,.08); }
+.badge.rw { color: var(--warn); border-color: rgba(245,181,68,.35); background: rgba(245,181,68,.08); }
+.badge.dialect { color: var(--accent2); border-color: rgba(70,160,255,.3); background: rgba(70,160,255,.07); }
+.side-foot { padding: 10px; border-top: 1px solid var(--border); display: grid; gap: 7px; }
+.side-foot button { width: 100%; }
+
+/* 中：对话 */
+.chat { background: rgba(11,15,23,.35); position: relative; }
+.chat-head {
+  padding: 12px 18px; display: flex; align-items: center; gap: 10px;
+  border-bottom: 1px solid var(--border); background: rgba(14,20,32,.55);
+}
+.chat-head .title { font-weight: 700; font-size: 14px; }
+.chat-head .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.chat-scroll { flex: 1; overflow-y: auto; padding: 18px 20px 8px; display: flex; flex-direction: column; gap: 14px; }
+.welcome { margin: auto; max-width: 520px; text-align: center; color: var(--muted); line-height: 1.9; }
+.welcome h1 { font-size: 20px; color: var(--text); margin-bottom: 8px; letter-spacing: .3px; }
+.welcome .kbd { border: 1px solid var(--border2); border-radius: 6px; padding: 1px 6px; font-family: var(--mono); font-size: 11px; color: var(--accent); }
+.suggestions { display: flex; flex-wrap: wrap; gap: 7px; justify-content: center; margin-top: 16px; }
+.suggestions button { font-size: 11.5px; color: var(--muted); }
+
+.msg { max-width: 94%; line-height: 1.65; }
+.msg.user {
+  align-self: flex-end; background: linear-gradient(135deg, rgba(70,160,255,.16), rgba(157,123,255,.14));
+  border: 1px solid rgba(70,160,255,.28); border-radius: 14px 14px 4px 14px;
+  padding: 9px 13px; white-space: pre-wrap;
+}
+.msg.ai { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); border-radius: 14px 14px 14px 4px; padding: 11px 14px; width: 100%; }
+.msg.sys { align-self: center; color: var(--dim); font-size: 11.5px; background: rgba(18,26,40,.5); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; }
+.answer { white-space: pre-wrap; word-break: break-word; }
+.answer b { color: #9fd0ff; }
+.answer code { background: rgba(70,160,255,.12); border: 1px solid rgba(70,160,255,.18); padding: 1px 5px; border-radius: 5px; font-size: 11.5px; }
+.answer table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.answer th, .answer td { border: 1px solid var(--border2); padding: 5px 8px; text-align: left; }
+.answer th { background: var(--panel2); color: #9fd0ff; }
+.answer ul { margin: 6px 0 6px 18px; }
+
+/* 执行轨迹 */
+.trace { margin-top: 10px; border-top: 1px dashed var(--border2); padding-top: 8px; }
+.trace-head { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 11px; cursor: pointer; user-select: none; }
+.trace-head .line { flex: 1; height: 1px; background: var(--border); }
+.trace-body { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.trace-item { display: flex; gap: 8px; font-size: 11.5px; color: var(--muted); align-items: baseline; }
+.trace-item .tag { flex: none; width: 62px; color: var(--dim); text-transform: uppercase; font-size: 9.5px; letter-spacing: .8px; padding-top: 2px; }
+.trace-item .val { min-width: 0; word-break: break-word; }
+.trace-item code { color: #a8c6ee; font-size: 11px; background: rgba(13,21,34,.8); padding: 1px 5px; border-radius: 4px; }
+.trace-item.ok .val { color: var(--accent); }
+.trace-item.err .val { color: var(--err); }
+.trace-item.warn .val { color: var(--warn); }
+.stages { display: inline-flex; gap: 4px; margin-left: 6px; flex-wrap: wrap; }
+.stage-chip { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border2); color: var(--dim); }
+.stage-chip.deny { color: var(--err); border-color: rgba(255,107,125,.4); }
+.stage-chip.confirm { color: var(--warn); border-color: rgba(245,181,68,.4); }
+.stage-chip.allow { color: var(--accent); border-color: rgba(61,220,151,.3); }
+
+/* 确认卡片 */
+.confirm {
+  margin-top: 10px; border: 1px solid rgba(245,181,68,.45); border-radius: 11px;
+  background: linear-gradient(180deg, rgba(245,181,68,.09), rgba(245,181,68,.03));
+  padding: 12px;
+}
+.confirm .head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--warn); font-size: 12.5px; }
+.confirm .meta { color: var(--muted); font-size: 11px; margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+.confirm pre {
+  margin: 9px 0; padding: 10px; background: #0a1019; border: 1px solid var(--border2);
+  border-radius: 8px; font-family: var(--mono); font-size: 11.5px; color: #ffd79a;
+  white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto;
+}
+.confirm .btns { display: flex; gap: 7px; }
+.confirm .token { margin-left: auto; color: var(--dim); font-family: var(--mono); font-size: 10px; }
+
+/* 输入区 */
+.composer { padding: 12px 16px 14px; border-top: 1px solid var(--border); background: rgba(14,20,32,.7); }
+.composer .box {
+  border: 1px solid var(--border2); border-radius: 13px; background: #0d1522;
+  padding: 9px 10px 8px; transition: .15s;
+}
+.composer .box:focus-within { border-color: rgba(70,160,255,.6); box-shadow: 0 0 0 3px rgba(70,160,255,.10); }
+.composer textarea { border: none; background: transparent; resize: none; height: 46px; padding: 2px 4px; font-size: 13px; }
+.composer textarea:focus { box-shadow: none; }
+.composer .tools { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.composer .hint { color: var(--dim); font-size: 10.5px; flex: 1; }
+.composer .run-state { color: var(--accent2); font-size: 11px; display: flex; align-items: center; gap: 6px; }
+.spin { width: 12px; height: 12px; border: 2px solid rgba(70,160,255,.35); border-top-color: var(--accent2); border-radius: 50%; animation: sp .7s linear infinite; }
+@keyframes sp { to { transform: rotate(360deg); } }
+
+/* 右：检查器 */
+.inspector { background: rgba(14,20,32,.55); }
+.tabs { display: flex; padding: 8px 8px 0; gap: 2px; border-bottom: 1px solid var(--border); }
+.tabs button {
+  flex: 1; background: transparent; border: none; border-radius: 8px 8px 0 0;
+  padding: 8px 4px; color: var(--dim); font-size: 11.5px; border-bottom: 2px solid transparent;
+}
+.tabs button.active { color: var(--text); border-bottom-color: var(--accent2); background: rgba(70,160,255,.05); }
 .inspector-body { flex: 1; overflow-y: auto; padding: 12px; }
-.schema-tree .tbl { margin-bottom: 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.schema-tree .tbl-head { padding: 8px 12px; background: var(--panel2); display: flex; justify-content: space-between; cursor: pointer; font-weight: 600; font-size: 13px; }
-.schema-tree .tbl-head .rows { color: var(--muted); font-weight: 400; font-size: 12px; }
-.schema-tree .cols { padding: 6px 12px; font-size: 12px; color: var(--muted); }
-.schema-tree .cols div { padding: 2px 0; }
-.schema-tree .pk { color: var(--warn); font-size: 11px; }
-.console-sql { width: 100%; height: 130px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px; font-family: Consolas, monospace; font-size: 13px; resize: vertical; outline: none; }
-.console-sql:focus { border-color: var(--accent); }
-.result-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 8px; }
-.result-table th, .result-table td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
-.result-table th { background: var(--panel2); color: #9ecbff; }
-.result-meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.schema-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.schema-head .ver { margin-left: auto; color: var(--dim); font-size: 10.5px; font-family: var(--mono); }
+.tbl { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; overflow: hidden; background: var(--panel); }
+.tbl-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; cursor: pointer; font-size: 12px; }
+.tbl-head:hover { background: var(--panel2); }
+.tbl-head .rows { margin-left: auto; color: var(--dim); font-size: 10.5px; }
+.cols { padding: 6px 10px 9px; border-top: 1px solid var(--border); display: none; }
+.cols.open { display: block; }
+.col { display: flex; gap: 8px; padding: 2px 0; font-size: 11px; color: var(--muted); }
+.col .ctype { color: var(--dim); font-family: var(--mono); font-size: 10.5px; }
+.col .pk { color: var(--warn); font-size: 9.5px; border: 1px solid rgba(245,181,68,.4); border-radius: 3px; padding: 0 3px; }
+.json-box {
+  background: #0a1019; border: 1px solid var(--border); border-radius: 9px;
+  padding: 10px; font-family: var(--mono); font-size: 10.5px; color: #9db9dd;
+  white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto;
+}
+.console-grid { display: flex; flex-direction: column; gap: 8px; }
+.console-sql { height: 120px; font-family: var(--mono); font-size: 11.5px; }
+.result-wrap { overflow: auto; border: 1px solid var(--border); border-radius: 9px; max-height: 300px; }
+.result-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.result-table th, .result-table td { border-bottom: 1px solid var(--border); padding: 5px 7px; text-align: left; white-space: nowrap; }
+.result-table th { background: var(--panel2); color: #9fd0ff; position: sticky; top: 0; }
+.result-meta { color: var(--dim); font-size: 10.5px; }
+.audit-row { border-bottom: 1px solid var(--border); padding: 8px 2px; font-size: 11px; }
+.audit-row .top { display: flex; gap: 8px; color: var(--dim); font-size: 10px; }
+.audit-row .sql { font-family: var(--mono); color: #a8c6ee; margin-top: 3px; word-break: break-all; font-size: 10.5px; }
+.audit-row .ok { color: var(--accent); }
+.audit-row .bad { color: var(--err); }
+.empty { color: var(--dim); text-align: center; padding: 30px 14px; line-height: 1.9; font-size: 12px; }
 
 /* ---------- 模态框 ---------- */
-.modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; z-index: 100; }
-.modal-mask.show { display: flex; }
-.modal { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; width: 480px; max-height: 88vh; overflow-y: auto; padding: 22px; }
-.modal h3 { margin-bottom: 16px; font-size: 16px; }
-.form-row { margin-bottom: 12px; }
-.form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
-.form-row input, .form-row select { width: 100%; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 8px 10px; font-size: 13px; outline: none; font-family: inherit; }
-.form-row input:focus, .form-row select:focus { border-color: var(--accent); }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.mode-choice { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.mode-choice .opt { border: 1px solid var(--border); border-radius: 8px; padding: 10px; cursor: pointer; }
-.mode-choice .opt.sel { border-color: var(--accent); background: rgba(79,140,255,.1); }
-.mode-choice .opt b { font-size: 13px; }
-.mode-choice .opt p { font-size: 11px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
-.modal-footer { display: flex; gap: 10px; justify-content: flex-end; margin-top: 18px; }
-.err-tip { color: var(--err); font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
-.ok-tip { color: var(--ok); font-size: 12px; margin-top: 8px; }
+.mask { position: fixed; inset: 0; background: rgba(4,8,14,.72); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 60; }
+.mask.show { display: flex; }
+.modal { width: 560px; max-height: 88vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border2); border-radius: 16px; padding: 20px 20px 16px; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+.modal.wide { width: 660px; }
+.modal h3 { font-size: 15px; margin-bottom: 4px; }
+.modal .desc { color: var(--dim); font-size: 11.5px; margin-bottom: 14px; line-height: 1.6; }
+.form-row { margin-bottom: 11px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.seg { display: flex; gap: 5px; background: #0d1522; padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
+.seg button { flex: 1; border: none; background: transparent; color: var(--muted); padding: 6px; border-radius: 7px; font-size: 11.5px; }
+.seg button.active { background: var(--panel3); color: var(--text); box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+.mode-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mode-pick .opt { border: 1px solid var(--border2); border-radius: 10px; padding: 9px 10px; cursor: pointer; }
+.mode-pick .opt b { font-size: 12px; }
+.mode-pick .opt p { color: var(--dim); font-size: 10.5px; margin-top: 3px; line-height: 1.5; }
+.mode-pick .opt.sel { border-color: rgba(61,220,151,.55); background: rgba(61,220,151,.06); }
+.tip { font-size: 10.5px; color: var(--dim); line-height: 1.6; margin-top: 4px; }
+.tip-err { color: var(--err); font-size: 11px; white-space: pre-wrap; margin-top: 7px; }
+.tip-ok { color: var(--accent); font-size: 11px; margin-top: 7px; }
+.modal-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }
+.modal-foot .left { margin-right: auto; }
+.check-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin: 7px 0; cursor: pointer; }
+.check-line input { width: auto; accent-color: var(--accent2); }
+pre.code {
+  background: #080d15; border: 1px solid var(--border2); border-radius: 10px;
+  padding: 12px; font-family: var(--mono); font-size: 11px; line-height: 1.7;
+  color: #a9c8ef; overflow: auto; max-height: 300px; white-space: pre;
+}
+.flow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--dim); font-size: 10.5px; margin: 10px 0; }
+.flow span { border: 1px solid var(--border2); border-radius: 6px; padding: 3px 7px; color: var(--muted); }
+.flow i { color: var(--dim); font-style: normal; }
+.kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 10px; font-size: 11.5px; }
+.kv dt { color: var(--dim); }
+.kv dd { color: var(--muted); word-break: break-all; }
 
-/* 设置抽屉 */
-.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.radio-line { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-top: 4px; cursor: pointer; }
-.hint { font-size: 11px; color: var(--muted); line-height: 1.5; margin-top: 4px; }
-.empty-tip { color: var(--muted); text-align: center; padding: 40px 20px; font-size: 13px; line-height: 1.8; }
-.spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: sp .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
-@keyframes sp { to { transform: rotate(360deg); } }
+@media (max-width: 1280px) {
+  .layout { grid-template-columns: 236px minmax(0,1fr) 340px; }
+}
+@media (max-width: 1080px) {
+  body { overflow: auto; }
+  .layout { grid-template-columns: 1fr; height: auto; }
+  .panel { min-height: 420px; }
+  .panel + .panel { border-left: none; border-top: 1px solid var(--border); }
+  .topbar .chip.hide-sm { display: none; }
+}
 </style>
 </head>
 <body>
-<div id="app">
-  <!-- 左：连接列表 -->
-  <aside class="sidebar">
-    <h2>数据库连接</h2>
-    <div class="conn-list" id="connList"></div>
-    <div class="side-actions">
-      <button class="primary" id="btnAddConn">＋ 新建连接</button>
-      <button id="btnSettings">⚙ 模型与安全设置</button>
-      <button id="btnChatReset">🗑 清空对话</button>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">DB</div>
+    <div>AI 数据库管家 <small>Agent Runtime v2</small></div>
+  </div>
+  <span class="chip hide-sm" id="chipProviders"><span class="dot"></span><b>0</b> 数据源</span>
+  <span class="chip hide-sm" id="chipTools"><b>0</b> 动态工具</span>
+  <span class="chip hide-sm" id="chipGuard"><b>4</b> 层守卫</span>
+  <span class="chip hide-sm" id="chipModel"><span class="dot"></span><b>演示引擎</b></span>
+  <div class="spacer"></div>
+  <button class="small ghost" id="btnSdk">接入 SDK</button>
+  <button class="small" id="btnSettings">设置</button>
+</header>
+
+<main class="layout">
+  <!-- 数据源 -->
+  <aside class="panel providers">
+    <div class="panel-head">
+      <h2>数据源 · Providers</h2>
+      <button class="small primary" id="btnAddProvider">＋ 接入</button>
+    </div>
+    <div class="provider-list" id="providerList"></div>
+    <div class="side-foot">
+      <button class="small" id="btnRefresh">刷新状态与结构</button>
+      <button class="small ghost" id="btnReset">清空当前会话</button>
     </div>
   </aside>
 
-  <!-- 中：AI 聊天 -->
-  <main class="chat">
-    <div class="chat-header">
-      <div>
-        <div class="title">AI 数据库管家</div>
-        <div class="sub" id="chatSub">未选择连接 —— 左侧选择或新建一个连接开始</div>
+  <!-- 对话 -->
+  <section class="panel chat">
+    <div class="chat-head">
+      <div style="flex:1;min-width:0">
+        <div class="title">数据智能体</div>
+        <div class="sub" id="chatSub">选择左侧数据源（可多选）后开始提问</div>
       </div>
-      <div><span class="badge ro" id="modeBadge" style="display:none"></span></div>
-      <div><button class="small" id="btnModelStatus">模型状态</button></div>
+      <span class="badge ro" id="modeBadge" style="display:none"></span>
     </div>
-    <div class="chat-messages" id="chatMessages">
-      <div class="msg sys">💡 试试：「看看有哪些表」 · 「统计各部门平均薪资」 · 「给研发部每人涨薪 10%」（读写模式）</div>
+    <div class="chat-scroll" id="chatScroll">
+      <div class="welcome" id="welcome">
+        <h1>说出你的问题，Agent 编排工具完成</h1>
+        <div>理解意图 → 选择数据源工具 → 守卫管道 → 执行 → 解读。<br>
+        读写模式下的写操作会签发一次性确认令牌，由你逐条批准。</div>
+        <div class="suggestions">
+          <button data-q="看看有哪些表">看看有哪些表</button>
+          <button data-q="统计各部门人数和平均薪资">各部门人数与平均薪资</button>
+          <button data-q="查一下周婷的职位和薪资">查周婷的职位与薪资</button>
+          <button data-q="分析各项目预算使用情况并给出总结">项目预算分析</button>
+        </div>
+      </div>
     </div>
-    <div class="chat-input">
-      <textarea id="chatText" placeholder="用自然语言描述你要做的数据库操作，Enter 发送，Shift+Enter 换行"></textarea>
-      <button class="primary" id="btnSend">发送</button>
+    <div class="composer">
+      <div class="box">
+        <textarea id="chatInput" placeholder="用自然语言描述你要做的事，Enter 发送，Shift+Enter 换行"></textarea>
+        <div class="tools">
+          <span class="hint" id="composerHint">已选 0 个数据源</span>
+          <span class="run-state" id="runState" style="display:none"><span class="spin"></span><span id="runPhase">准备中</span></span>
+          <button class="primary small" id="btnSend">发送 ↵</button>
+        </div>
+      </div>
     </div>
-  </main>
+  </section>
 
-  <!-- 右：结构 + 控制台 -->
-  <aside class="inspector">
-    <div class="inspector-tabs">
-      <button id="tabSchema" class="active">表结构</button>
-      <button id="tabConsole">SQL 控制台</button>
-      <button id="tabLog">操作日志</button>
+  <!-- 检查器 -->
+  <aside class="panel inspector">
+    <div class="tabs" id="tabs">
+      <button data-tab="schema" class="active">表结构</button>
+      <button data-tab="capability">能力</button>
+      <button data-tab="console">控制台</button>
+      <button data-tab="audit">审计</button>
     </div>
     <div class="inspector-body" id="inspectorBody"></div>
   </aside>
-</div>
+</main>
 
-<!-- 新建/编辑连接 -->
-<div class="modal-mask" id="connModal">
+<!-- 数据源接入 -->
+<div class="mask" id="providerModal">
   <div class="modal">
-    <h3 id="connModalTitle">新建数据库连接</h3>
-    <div class="form-row">
-      <label>连接名称 *</label>
-      <input id="f_name" placeholder="例如：本地演示库">
+    <h3 id="providerModalTitle">接入数据源</h3>
+    <div class="desc">内置驱动、外部客户端进程、HTTP 服务与 MCP Server 都走同一套 Provider Protocol。</div>
+    <div class="seg" id="kindTabs">
+      <button data-kind="builtin" class="active">内置数据库</button>
+      <button data-kind="stdio">stdio 进程</button>
+      <button data-kind="http">HTTP 服务</button>
+      <button data-kind="mcp">MCP Server</button>
     </div>
-    <div class="form-row">
-      <label>数据库类型 *</label>
-      <select id="f_type">
-        <option value="sqlite">SQLite</option>
-        <option value="mysql">MySQL / MariaDB</option>
-        <option value="postgresql">PostgreSQL</option>
-        <option value="mssql">SQL Server</option>
-      </select>
+    <div style="height:12px"></div>
+    <div class="form-row"><label>数据源名称 *</label><input id="pName" placeholder="例如：本地演示库"></div>
+
+    <div id="kindBuiltin">
+      <div class="form-row"><label>数据库类型 *</label><select id="pType"></select></div>
+      <div id="builtinFields"></div>
     </div>
-    <div id="sqliteFields">
-      <div class="form-row">
-        <label>数据库文件路径 *</label>
-        <input id="f_database_sqlite" placeholder="D:\tools\db\ai-db-agent\data\demo.sqlite">
+
+    <div id="kindStdio" style="display:none">
+      <div class="form-row"><label>启动命令 *</label><input id="pCmd" placeholder="node"></div>
+      <div class="form-row"><label>参数（空格分隔）</label><input id="pArgs" placeholder="path/to/provider.js D:\data\demo.sqlite"></div>
+      <div class="form-row"><label>工作目录（可选）</label><input id="pCwd" placeholder="D:\tools\provider"></div>
+      <div class="tip">子进程按行收发 JSON：{method, params} → {result}，与 MCP stdio 一致。</div>
+    </div>
+
+    <div id="kindHttp" style="display:none">
+      <div class="form-row"><label>Provider 地址 *</label><input id="pUrl" placeholder="http://127.0.0.1:9100"></div>
+      <div class="form-row"><label>请求头（JSON，可选）</label><input id="pHeaders" placeholder='{"Authorization":"Bearer ..."}'></div>
+      <div class="tip">需实现 POST /rpc → {result}，GET /health 健康检查。</div>
+    </div>
+
+    <div id="kindMcp" style="display:none">
+      <div class="form-row"><label>传输方式</label>
+        <select id="pMcpTransport"><option value="stdio">stdio（本地进程）</option><option value="http">HTTP</option></select>
       </div>
-    </div>
-    <div id="serverFields" style="display:none">
+      <div id="mcpStdio">
+        <div class="form-grid">
+          <div class="form-row"><label>命令 *</label><input id="pMcpCmd" placeholder="npx"></div>
+          <div class="form-row"><label>参数</label><input id="pMcpArgs" placeholder="-y @modelcontextprotocol/server-postgres"></div>
+        </div>
+      </div>
+      <div id="mcpHttp" style="display:none">
+        <div class="form-row"><label>URL *</label><input id="pMcpUrl" placeholder="http://127.0.0.1:9200"></div>
+      </div>
       <div class="form-grid">
-        <div class="form-row"><label>主机</label><input id="f_host" placeholder="127.0.0.1"></div>
-        <div class="form-row"><label>端口</label><input id="f_port" placeholder="3306"></div>
-        <div class="form-row"><label>用户名</label><input id="f_user"></div>
-        <div class="form-row"><label>密码</label><input id="f_password" type="password"></div>
+        <div class="form-row"><label>方言（可选）</label><input id="pMcpDialect" placeholder="postgres"></div>
+        <div class="form-row"><label>查询工具名（可选）</label><input id="pMcpTool" placeholder="query"></div>
       </div>
-      <div class="form-row"><label>数据库名</label><input id="f_database" placeholder="mydb"></div>
+      <div class="tip">适配器会调用 initialize / tools/list，并把每个 MCP 工具暴露给 Agent。</div>
     </div>
-    <div class="form-row">
+
+    <div class="form-row" style="margin-top:12px">
       <label>AI 操作权限 *</label>
-      <div class="mode-choice">
-        <div class="opt sel" id="modeRO" onclick="pickMode('readonly')">
-          <b>🔒 只读</b><p>AI 只能执行 SELECT 等查询，写语句会被权限守卫拦截</p>
-        </div>
-        <div class="opt" id="modeRW" onclick="pickMode('readwrite')">
-          <b>✏️ 读写</b><p>AI 可以执行写操作；破坏性语句需要你确认</p>
-        </div>
+      <div class="mode-pick">
+        <div class="opt sel" id="modeRO" data-mode="readonly"><b>只读</b><p>仅查询；驱动层同时开启只读会话兜底</p></div>
+        <div class="opt" id="modeRW" data-mode="readwrite"><b>读写</b><p>写操作签发确认令牌，逐条批准后执行</p></div>
       </div>
     </div>
-    <div class="err-tip" id="connErr"></div>
-    <div class="ok-tip" id="connOk"></div>
-    <div class="modal-footer">
-      <button id="btnTestConn">测试连接</button>
-      <span style="flex:1"></span>
-      <button onclick="closeConnModal()">取消</button>
-      <button class="primary" id="btnSaveConn">保存</button>
+    <div class="tip-err" id="providerErr"></div>
+    <div class="tip-ok" id="providerOk"></div>
+    <div class="modal-foot">
+      <button id="btnTestProvider">测试连接</button>
+      <span class="left"></span>
+      <button onclick="closeModal('providerModal')">取消</button>
+      <button class="primary" id="btnSaveProvider">保存并连接</button>
     </div>
   </div>
 </div>
 
 <!-- 设置 -->
-<div class="modal-mask" id="settingsModal">
+<div class="mask" id="settingsModal">
   <div class="modal">
-    <h3>⚙ 模型与安全设置</h3>
-    <div class="form-row">
-      <label>模型来源</label>
-      <div class="mode-choice">
-        <div class="opt" id="p_llamaserver" onclick="pickProvider('llamaserver')">
-          <b>🚀 真实推理（GPU 加速）</b><p>llama.cpp Vulkan 后端，模型跑在本应用托管的服务里</p>
-        </div>
-        <div class="opt" id="p_demo" onclick="pickProvider('demo')">
-          <b>🧪 演示模式</b><p>无需模型，内置规则引擎演示完整权限流程</p>
-        </div>
+    <h3>模型与安全</h3>
+    <div class="desc">模型只能是本机部署的开源模型（llama.cpp Vulkan 托管子进程），不接入任何云端 API。</div>
+    <div class="seg" id="llmSeg">
+      <button data-llm="llamaserver">真实推理（GPU）</button>
+      <button data-llm="demo">演示模式（规则引擎）</button>
+    </div>
+    <div style="height:12px"></div>
+    <div id="llmReal">
+      <div class="form-row"><label>模型文件（models/ 目录）</label><select id="sModelFile"></select></div>
+      <div class="form-row" style="display:flex;gap:8px;align-items:center">
+        <button class="small" id="btnEngineStart">预启动引擎</button>
+        <button class="small" id="btnEngineStop">停止引擎</button>
+        <span class="tip" id="engineStatus">—</span>
       </div>
+      <div class="tip">3B/4B 全量上 GPU 适合快速档；7B 或 Coder MoE 作为深度档。首次对话自动拉起，空闲 10 分钟停止。</div>
     </div>
-    <div id="llamaserverFields" style="display:none">
-      <div class="form-row">
-        <label>模型文件（GGUF，位于应用 models/ 目录）</label>
-        <select id="s_modelFile2" style="width:100%;background:var(--panel2);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:8px 10px;font-size:13px"></select>
-      </div>
-      <div class="form-row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <button class="small" id="btnLsStart" onclick="lsStart()">▶ 预启动引擎</button>
-        <button class="small" id="btnLsStop" onclick="lsStop()">⏏ 停止引擎</button>
-        <span class="ok-tip" id="lsStatus" style="display:inline-block"></span>
-      </div>
-      <div class="hint">基于 llama.cpp 官方 Vulkan 构建（内置在本应用 bin/ 目录，无需安装其他软件）。显存不足会自动逐级降低 GPU 卸载层数，极端情况回退纯 CPU。<br>
-      首次对话自动拉起引擎（7B 加载约 5-40 秒），空闲 10 分钟自动停止释放显存。手动添加模型：把 .gguf 文件放入 <code id="modelsDirTip">models/</code> 目录后刷新本页。</div>
+    <div class="form-grid" style="margin-top:12px">
+      <div class="form-row"><label>单轮最大步数</label><input id="sMaxSteps" type="number" min="1" max="30"></div>
+      <div class="form-row"><label>温度</label><input id="sTemp" type="number" min="0" max="2" step="0.1"></div>
     </div>
-    <div class="form-row" style="margin-top:14px">
-      <label>安全选项</label>
-      <label class="radio-line"><input type="checkbox" id="s_confirmWrites"> 读写模式下，AI 的写操作需经我逐条确认</label>
+    <label class="check-line"><input type="checkbox" id="sRouter"> 复杂度自动路由（fast / deep 双模型档）</label>
+    <label class="check-line"><input type="checkbox" id="sConfirm"> 写操作必须逐条确认（签发一次性令牌）</label>
+    <div class="form-grid" style="margin-top:8px">
+      <div class="form-row"><label>结果行数上限（LIMIT 注入）</label><input id="sMaxRows" type="number" min="1" max="5000"></div>
+      <div class="form-row"><label>SQL 超时（毫秒）</label><input id="sTimeout" type="number" min="1000" max="600000" step="1000"></div>
     </div>
-    <div class="form-row">
-      <label>Agent 单次最大步数</label>
-      <input id="s_maxSteps" type="number" min="1" max="30">
-    </div>
-    <div class="modal-footer">
-      <button onclick="closeSettings()">取消</button>
+    <div class="tip-err" id="settingsErr"></div>
+    <div class="modal-foot">
+      <button onclick="closeModal('settingsModal')">取消</button>
       <button class="primary" id="btnSaveSettings">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- SDK 接入 -->
+<div class="mask" id="sdkModal">
+  <div class="modal wide">
+    <h3>把 AI 嵌入你的数据库客户端</h3>
+    <div class="desc">拓扑 B：客户端是宿主。Agent 只生成 SQL，执行权通过回调反传，客户端用自己的连接与权限执行。</div>
+    <div class="flow">
+      <span>客户端 POST /agent/chat</span><i>→</i>
+      <span>Agent 组提示词 + 本地模型</span><i>→</i>
+      <span>回调客户端 confirmToken</span><i>→</i>
+      <span>客户端确认/执行</span><i>→</i>
+      <span>结果回传 + 解读</span>
+    </div>
+    <pre class="code">import { AgentClient } from '@ai-db-agent/sdk';
+
+const agent = new AgentClient({ server: 'http://127.0.0.1:3820' });
+agent.onExecute(async (req) =&gt; {
+  const ok = await myGuiApp.confirmDialog(req.sql, req.purpose);
+  if (!ok) return { status: 'rejected' };
+  return myGuiApp.runSql(req.sql);   // 客户端自己的连接与权限
+});
+await agent.connect();
+const result = await agent.chat('统计各部门平均薪资', {
+  connection: myGuiApp.currentConn,
+});
+console.log(result.answer);</pre>
+    <div style="height:14px"></div>
+    <div style="font-size:11px;color:var(--dim);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px">已注册的嵌入客户端</div>
+    <div id="embedClients" class="json-box">（暂无）</div>
+    <div class="modal-foot">
+      <span class="left tip">示例代码见 sdk/examples/embed-in-cli · embed-in-gui</span>
+      <button class="primary" onclick="closeModal('sdkModal')">知道了</button>
     </div>
   </div>
 </div>
 
 <script>
 const $ = (id) => document.getElementById(id);
-let connections = [];
-let activeConnId = null;
-let editingConnId = null;
-let pickedMode = 'readonly';
-let pickedProvider = 'demo';
-let currentModelFile = '';
-let inspectorTab = 'schema';
-let schemaData = null;
-let opLog = [];
-let busy = false;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+const api = async (p, opts = {}) => {
+  const res = await fetch(p, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const api = (p, opts) => fetch(p, { headers: { 'Content-Type': 'application/json' }, ...opts }).then(async r => {
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
-});
+const state = {
+  providers: [], types: [], kinds: [], tools: { builtins: [], providers: [] },
+  guard: [], security: {}, llm: {}, activeProviderId: null, targets: new Set(),
+  sessionId: 'main', tab: 'schema', schema: null, busy: false,
+  pickedKind: 'builtin', pickedType: 'sqlite', pickedMode: 'readonly', pickedLlm: 'demo',
+  editingId: null, audit: [], consoleResult: null, typesLoaded: false,
+};
 
-/* ---------- 连接列表 ---------- */
-async function loadConnections() {
-  connections = await api('/api/connections');
-  renderConnList();
-  if (!activeConnId && connections.length) selectConn(connections[0].id);
+/* ---------------- 顶部状态 ---------------- */
+function renderChips() {
+  const online = state.providers.filter((p) => p.status === 'online');
+  $('chipProviders').innerHTML = `<span class="dot ${online.length ? '' : 'off'}"></span><b>${online.length}</b>/${state.providers.length} 数据源`;
+  const toolCount = state.providers.reduce((n, p) => n + (p.tools || []).length, 0) + 1;
+  $('chipTools').innerHTML = `<b>${toolCount}</b> 动态工具`;
+  $('chipGuard').innerHTML = `<b>${state.guard.length || 4}</b> 层守卫`;
+  const label = state.llm.provider === 'demo' ? '演示引擎' : (state.llm.modelFile ? state.llm.modelFile.split(/[\\/]/).pop() : '待选模型');
+  $('chipModel').innerHTML = `<span class="dot ${state.llm.provider === 'demo' ? 'off' : ''}"></span><b>${esc(label)}</b>`;
 }
 
-function renderConnList() {
-  const el = $('connList');
-  if (!connections.length) {
-    el.innerHTML = '<div class="empty-tip">还没有连接<br>点击下方「新建连接」<br>先加一个 SQLite 演示库试试</div>';
-    return;
+/* ---------------- 数据源列表 ---------------- */
+function renderProviders() {
+  const el = $('providerList');
+  if (!state.providers.length) {
+    el.innerHTML = `<div class="empty">还没有接入数据源<br>点击「＋ 接入」添加 SQLite 演示库，<br>或挂载 stdio / HTTP / MCP Provider</div>`;
+  } else {
+    el.innerHTML = state.providers.map((p) => {
+      const active = p.id === state.activeProviderId;
+      const checked = state.targets.has(p.id);
+      return `<div class="provider ${active ? 'active' : ''}" data-id="${esc(p.id)}">
+        <div class="row1">
+          <span class="status ${p.status === 'online' ? '' : 'off'}"></span>
+          <span class="name" title="${esc(p.name)}">${esc(p.name)}</span>
+          <label class="tools-toggle" title="参与本轮对话"><input type="checkbox" data-target="${esc(p.id)}" ${checked ? 'checked' : ''}></label>
+        </div>
+        <div class="meta">
+          <span class="badge dialect">${esc(p.dialect)}</span>
+          <span class="badge ${p.mode === 'readonly' ? 'ro' : 'rw'}">${p.mode === 'readonly' ? '只读' : '读写'}</span>
+          <span>${esc(p.transport)}</span>
+          <span>· ${(p.tools || []).length} 工具</span>
+        </div>
+        ${p.error ? `<div class="err">${esc(p.error)}</div>` : ''}
+        <div class="actions">
+          <button class="small ghost" data-edit="${esc(p.id)}">编辑</button>
+          <button class="small danger" data-del="${esc(p.id)}">移除</button>
+        </div>
+      </div>`;
+    }).join('');
   }
-  el.innerHTML = connections.map(c => `
-    <div class="conn-item ${c.id === activeConnId ? 'active' : ''}" onclick="selectConn('${c.id}')">
-      <div class="name">${esc(c.name)}
-        <span class="badge ${c.mode === 'readonly' ? 'ro' : 'rw'}">${c.mode === 'readonly' ? '只读' : '读写'}</span>
-      </div>
-      <div class="meta">${typeLabel(c.type)} · ${esc(shortTarget(c))}</div>
-    </div>`).join('');
+
+  el.querySelectorAll('.provider').forEach((node) => {
+    node.addEventListener('click', (e) => {
+      if (e.target.closest('input,button,label')) return;
+      selectProvider(node.dataset.id);
+    });
+  });
+  el.querySelectorAll('input[data-target]').forEach((box) => {
+    box.addEventListener('change', () => {
+      if (box.checked) state.targets.add(box.dataset.target);
+      else state.targets.delete(box.dataset.target);
+      renderTargetsHint();
+      renderModeBadge();
+    });
+  });
+  el.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.stopPropagation(); openProviderModal(btn.dataset.edit);
+  }));
+  el.querySelectorAll('[data-del]').forEach((btn) => btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!confirm('移除这个数据源？配置与工具会一并移除。')) return;
+    try {
+      await api(`/api/providers/${encodeURIComponent(btn.dataset.del)}`, { method: 'DELETE' });
+      state.targets.delete(btn.dataset.del);
+      if (state.activeProviderId === btn.dataset.del) state.activeProviderId = null;
+      await refreshAll();
+    } catch (err) { toast(`移除失败：${err.message}`); }
+  }));
+  renderTargetsHint();
+  renderModeBadge();
 }
 
-function typeLabel(t) { return { sqlite: 'SQLite', mysql: 'MySQL', postgresql: 'PostgreSQL', mssql: 'SQL Server' }[t] || t; }
-function shortTarget(c) {
-  if (c.type === 'sqlite') return (c.database || '').split(/[\\/]/).pop();
-  return `${c.host}:${c.port || ''}/${c.database || ''}`;
+function renderTargetsHint() {
+  const n = [...state.targets].filter((id) => state.providers.some((p) => p.id === id && p.status === 'online')).length;
+  $('composerHint').textContent = n ? `已选 ${n} 个数据源 · 工具按数据源动态装配` : '未选数据源（将使用全部在线数据源）';
 }
-function esc(s) { return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])); }
 
-async function selectConn(id) {
-  if (busy) return;
-  activeConnId = id;
-  renderConnList();
-  const c = connections.find(x => x.id === id);
+function renderModeBadge() {
+  const selected = state.providers.filter((p) => state.targets.has(p.id));
   const badge = $('modeBadge');
-  badge.style.display = ''; badge.className = 'badge ' + (c.mode === 'readonly' ? 'ro' : 'rw');
-  badge.textContent = c.mode === 'readonly' ? '🔒 只读模式' : '✏️ 读写模式';
-  $('chatSub').textContent = `${typeLabel(c.type)} · ${shortTarget(c)}`;
-  schemaData = null;
+  if (!selected.length) { badge.style.display = 'none'; return; }
+  const rw = selected.some((p) => p.mode === 'readwrite');
+  badge.style.display = '';
+  badge.className = `badge ${rw ? 'rw' : 'ro'}`;
+  badge.textContent = rw ? '读写・需确认' : '只读';
+}
+
+function selectProvider(id) {
+  state.activeProviderId = id;
+  if (!state.targets.size) state.targets.add(id);
+  state.schema = null;
+  renderProviders();
   loadSchema();
   renderInspector();
 }
 
-/* ---------- 表结构 ---------- */
 async function loadSchema() {
-  if (!activeConnId) return;
+  if (!state.activeProviderId) { renderInspector(); return; }
   try {
-    schemaData = await api(`/api/connections/${activeConnId}/schema`);
-  } catch (e) { schemaData = { error: e.message }; }
-  if (inspectorTab === 'schema') renderInspector();
+    state.schema = await api(`/api/providers/${encodeURIComponent(state.activeProviderId)}/schema`);
+  } catch (e) {
+    state.schema = { error: e.message };
+  }
+  if (state.tab === 'schema') renderInspector();
 }
 
+/* ---------------- 检查器 ---------------- */
 function renderInspector() {
   const el = $('inspectorBody');
-  $('tabSchema').classList.toggle('active', inspectorTab === 'schema');
-  $('tabConsole').classList.toggle('active', inspectorTab === 'console');
-  $('tabLog').classList.toggle('active', inspectorTab === 'log');
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab));
+  const provider = state.providers.find((p) => p.id === state.activeProviderId);
 
-  if (inspectorTab === 'schema') {
-    if (!activeConnId) { el.innerHTML = '<div class="empty-tip">先选择一个连接</div>'; return; }
-    if (schemaData?.error) { el.innerHTML = `<div class="err-tip">加载失败：${esc(schemaData.error)}</div>`; return; }
-    if (!schemaData) { el.innerHTML = '<div class="empty-tip"><span class="spin"></span>加载表结构中…</div>'; return; }
-    el.innerHTML = '<div class="schema-tree">' + schemaData.tables.map(t => `
-      <div class="tbl">
-        <div class="tbl-head" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? '' : 'none'">
-          <span>${t.type === 'view' ? '👁' : '📋'} ${esc(t.name)}</span>
-          <span class="rows">${t.rowCount != null ? t.rowCount + ' 行' : (t.approxRows != null ? '~' + t.approxRows + ' 行' : '')}</span>
-        </div>
-        <div class="cols">${t.columns.map(c => `<div>${esc(c.name)} <span style="opacity:.6">${esc(c.type || '')}</span>${c.pk ? ' <span class="pk">PK</span>' : ''}</div>`).join('')}</div>
-      </div>`).join('') + '</div>';
-  } else if (inspectorTab === 'console') {
-    el.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:8px;height:100%">
-        <textarea class="console-sql" id="consoleSql" placeholder="SELECT * FROM employees LIMIT 5;"></textarea>
-        <div style="display:flex;gap:8px;align-items:center">
-          <button class="primary" id="btnRunSql">▶ 执行</button>
-          <span class="result-meta" id="consoleMeta"></span>
-        </div>
-        <div id="consoleResult" style="overflow:auto"></div>
-      </div>`;
-    $('btnRunSql').onclick = runConsoleSql;
-  } else {
-    el.innerHTML = opLog.length ? opLog.map(l => `
-      <div style="padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px">
-        <div style="color:var(--muted)">${l.time}</div>
-        <div style="margin-top:3px;color:${l.ok ? 'var(--ok)' : 'var(--err)'}">${esc(l.text)}</div>
-        ${l.sql ? `<code style="color:#9ecbff;font-size:11px;word-break:break-all">${esc(l.sql)}</code>` : ''}
-      </div>`).join('') : '<div class="empty-tip">暂无操作记录</div>';
-  }
-}
-
-async function runConsoleSql() {
-  const sql = $('consoleSql').value.trim();
-  if (!sql || !activeConnId) return;
-  $('consoleMeta').innerHTML = '<span class="spin"></span>执行中…';
-  try {
-    const r = await api(`/api/connections/${activeConnId}/query`, { method: 'POST', body: JSON.stringify({ sql }) });
-    logOp(true, `控制台执行 ${r.kind}（${r.rowCount} 行）`, sql);
-    $('consoleMeta').textContent = `✔ ${r.rowCount} 行 · 类型 ${r.kind}`;
-    if (r.fields?.length && r.rows?.length) {
-      $('consoleResult').innerHTML = renderResultTable(r);
-    } else {
-      $('consoleResult').innerHTML = `<div class="result-meta">✔ 执行成功，受影响 ${r.changes ?? r.rowCount ?? 0} 行</div>`;
-    }
-  } catch (e) {
-    logOp(false, '控制台执行被拦截或失败', sql);
-    $('consoleMeta').textContent = '';
-    $('consoleResult').innerHTML = `<div class="err-tip">✖ ${esc(e.message)}</div>`;
-  }
-}
-
-function renderResultTable(r) {
-  const cols = r.fields;
-  return `<table class="result-table"><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
-    <tbody>${r.rows.map(row => `<tr>${cols.map(c => `<td>${esc(row[c] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>
-    ${r.truncated ? '<div class="result-meta">（仅显示前 20 条）</div>' : ''}`;
-}
-
-function logOp(ok, text, sql) {
-  opLog.unshift({ time: new Date().toLocaleTimeString(), ok, text, sql });
-  if (opLog.length > 50) opLog.pop();
-  if (inspectorTab === 'log') renderInspector();
-}
-
-/* ---------- AI 聊天 ---------- */
-function pushMsg(role, html) {
-  const d = document.createElement('div');
-  d.className = 'msg ' + role;
-  d.innerHTML = html;
-  $('chatMessages').appendChild(d);
-  $('chatMessages').scrollTop = $('chatMessages').scrollHeight;
-  return d;
-}
-
-async function sendChat(text, pendingConfirm = null) {
-  if (busy || !activeConnId) return;
-  busy = true; $('btnSend').disabled = true;
-  if (text) pushMsg('user', esc(text));
-  const thinking = pushMsg('ai', '<span class="spin"></span><span class="phase">AI 正在思考…</span> <span class="elapsed"></span><div class="live" style="font-size:12px;color:var(--muted);margin-top:6px;max-height:88px;overflow:hidden"></div>');
-  const startedAt = Date.now();
-  const tick = setInterval(() => {
-    const el = thinking.querySelector('.elapsed');
-    if (el) el.textContent = `（已用 ${Math.round((Date.now() - startedAt) / 1000)}s）`;
-  }, 1000);
-  try {
-    // 异步任务模式：立即拿 turnId，轮询直到完成（慢推理友好，实时显示 AI 正在做什么）
-    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify({ connectionId: activeConnId, message: text, pendingConfirm }) });
-    let payload;
-    for (;;) {
-      await new Promise(r => setTimeout(r, 1200));
-      payload = await api(`/api/chat/turn/${turnId}`);
-      if (payload.status !== 'running') break;
-      if (payload.progress) {
-        const phaseMap = { queued: '排队中…', thinking: 'AI 正在思考…', generating: 'AI 正在生成回答…', get_schema: 'AI 正在读取表结构…', run_sql: 'AI 正在执行 SQL…' };
-        thinking.querySelector('.phase').textContent = phaseMap[payload.progress.phase] || payload.progress.phase;
-        const live = thinking.querySelector('.live');
-        if (payload.progress.phase === 'generating' && payload.progress.text) live.textContent = payload.progress.text;
-        else live.textContent = '';
-      }
-    }
-    thinking.remove();
-    if (payload.error) { pushMsg('sys', '❌ ' + esc(payload.error)); return; }
-    renderAiTurn(payload.result);
-  } catch (e) {
-    thinking.remove();
-    pushMsg('sys', '❌ ' + esc(e.message));
-  } finally {
-    clearInterval(tick);
-    busy = false; $('btnSend').disabled = false;
-  }
-}
-
-function renderAiTurn(r) {
-  const traceHtml = (r.trace || []).map(t => {
-    const icon = { sql: '⚡', result: '✅', schema: '🗂', confirm: '⚠️', blocked: '⛔', error: '❌', info: 'ℹ️' }[t.type] || '•';
-    let detail = '';
-    if (t.type === 'sql') detail = `<code>${esc(t.sql)}</code>`;
-    else if (t.type === 'result') detail = `${t.payload.rowCount ?? 0} 行${t.payload.changes != null ? ' · 影响 ' + t.payload.changes : ''}`;
-    else if (t.type === 'schema') detail = (t.payload.tables || []).join('、');
-    else if (t.type === 'blocked' || t.type === 'error' || t.type === 'info') detail = esc(typeof t.payload === 'string' ? t.payload : t.payload.reason || JSON.stringify(t.payload));
-    else if (t.type === 'confirm') detail = '等待确认';
-    return `<div class="trace-item"><span class="t-tag">${icon} ${esc(t.title)}</span><span>${detail}</span></div>`;
-  }).join('');
-
-  if (r.status === 'needs_confirmation') {
-    const d = pushMsg('ai', `
-      <div>⚠️ <b>AI 请求执行写操作，需要你确认：</b></div>
-      <div class="confirm-box">
-        <div>${esc(r.reason || '写操作')}</div>
-        <div class="sql">${esc(r.sql)}</div>
-        <div class="btns">
-          <button class="primary small" onclick='confirmWrite("approve")'>✔ 批准执行</button>
-          <button class="danger small" onclick='confirmWrite("reject")'>✖ 拒绝</button>
-        </div>
+  if (state.tab === 'schema') {
+    if (!provider) { el.innerHTML = '<div class="empty">选择一个数据源查看表结构</div>'; return; }
+    if (state.schema?.error) { el.innerHTML = `<div class="empty" style="color:var(--err)">${esc(state.schema.error)}</div>`; return; }
+    if (!state.schema) { el.innerHTML = '<div class="empty"><span class="spin"></span> 读取表结构中…</div>'; return; }
+    const tables = state.schema.tables || [];
+    el.innerHTML = `<div class="schema-head">
+        <b style="font-size:12px">${esc(provider.name)}</b>
+        <span class="badge dialect">${esc(provider.dialect)}</span>
+        <span class="ver">${esc(state.schema.version || '')} · ${tables.length} 表</span>
       </div>
-      <div class="trace">${traceHtml}</div>`);
-    d.dataset.sql = r.sql;
-    window._pendingSql = r.sql;
+      ${tables.map((t) => `
+        <div class="tbl">
+          <div class="tbl-head" data-tbl>
+            <span>${t.type === 'view' ? '◫' : '▤'}</span>
+            <span>${esc(t.name)}</span>
+            <span class="rows">${t.rowCount != null ? `${t.rowCount} 行` : (t.approxRows != null ? `≈${t.approxRows} 行` : '')}</span>
+          </div>
+          <div class="cols">${(t.columns || []).map((c) => `
+            <div class="col"><span>${esc(c.name)}</span>
+              <span class="ctype">${esc(c.type || '')}</span>
+              ${c.pk ? '<span class="pk">PK</span>' : ''}
+            </div>`).join('')}
+          </div>
+        </div>`).join('') || '<div class="empty">没有表</div>'}`;
+    el.querySelectorAll('[data-tbl]').forEach((head) => head.addEventListener('click', () => {
+      head.nextElementSibling.classList.toggle('open');
+    }));
     return;
   }
 
-  pushMsg('ai', `${mdLike(r.answer)}${traceHtml ? `<div class="trace">${traceHtml}</div>` : ''}`);
-  if ((r.trace || []).some(t => t.type === 'result' || t.type === 'sql')) {
-    loadSchema(); // 数据可能变化，刷新表结构行数
-    logOp(true, 'AI 完成一轮操作', (r.trace || []).filter(t => t.type === 'sql').map(t => t.sql).join('\n'));
+  if (state.tab === 'capability') {
+    if (!provider) { el.innerHTML = '<div class="empty">选择一个数据源查看能力协商结果</div>'; return; }
+    el.innerHTML = `
+      <div class="schema-head"><b style="font-size:12px">能力协商</b><span class="ver">${esc(provider.transport)}</span></div>
+      <div class="json-box">${esc(JSON.stringify({
+        dialect: provider.dialect, mode: provider.mode, status: provider.status,
+        capabilities: provider.capabilities, guard: provider.guard,
+      }, null, 2))}</div>
+      <div style="height:12px"></div>
+      <div class="schema-head"><b style="font-size:12px">Provider 工具</b><span class="ver">含数据源前缀</span></div>
+      <div class="json-box">${esc(JSON.stringify((provider.tools || []).map((t) => t + '__' + provider.id), null, 2))}</div>
+      <div style="height:12px"></div>
+      <button class="small" id="btnTestOne">测试此数据源连接</button>
+      <span class="result-meta" id="testOneResult"></span>`;
+    $('btnTestOne').onclick = async () => {
+      $('testOneResult').textContent = ' 测试中…';
+      try {
+        const r = await api(`/api/providers/${encodeURIComponent(provider.id)}/test`, { method: 'POST' });
+        $('testOneResult').textContent = r.ok ? ` ✔ 连接正常${r.info?.version ? ' · ' + String(r.info.version).slice(0, 40) : ''}` : ` ✖ ${r.error || '失败'}`;
+        $('testOneResult').style.color = r.ok ? 'var(--accent)' : 'var(--err)';
+      } catch (e) { $('testOneResult').textContent = ` ✖ ${e.message}`; }
+    };
+    return;
+  }
+
+  if (state.tab === 'console') {
+    if (!provider) { el.innerHTML = '<div class="empty">选择一个数据源执行 SQL</div>'; return; }
+    const r = state.consoleResult;
+    el.innerHTML = `
+      <div class="console-grid">
+        <div class="schema-head"><b style="font-size:12px">SQL 控制台</b>
+          <span class="badge ${provider.mode === 'readonly' ? 'ro' : 'rw'}">${provider.mode === 'readonly' ? '只读' : '读写'}</span></div>
+        <textarea class="console-sql" id="consoleSql" placeholder="SELECT * FROM employees LIMIT 5;"></textarea>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="primary small" id="btnRunSql">执行</button>
+          <span class="result-meta" id="consoleMeta">手动执行同样经过守卫管道</span>
+        </div>
+        ${r ? `${renderStages(r.stages || [])}
+          <div class="result-wrap">${renderResultTable(r)}</div>
+          <div class="result-meta">${r.rowCount ?? 0} 行${r.changes != null ? ` · 影响 ${r.changes}` : ''}${r.limitInjected ? ' · 已注入 LIMIT' : ''}${r.tookMs != null ? ` · ${r.tookMs}ms` : ''}</div>` : ''}
+        <div id="consoleError" class="tip-err"></div>
+      </div>`;
+    $('btnRunSql').onclick = runConsole;
+    return;
+  }
+
+  // audit
+  el.innerHTML = `<div class="schema-head"><b style="font-size:12px">审计日志</b>
+      <span class="ver">${state.audit.length} 条</span></div>
+    ${state.audit.map((a) => `<div class="audit-row">
+      <div class="top"><span>${new Date(a.at).toLocaleTimeString()}</span><span>${esc(a.actor)}</span>
+        <span>${esc(a.providerName || '')}</span>
+        <span class="${a.ok ? 'ok' : 'bad'}">${a.ok ? 'OK' : 'FAIL'}</span>
+        <span>${a.rowCount != null ? a.rowCount + ' 行' : ''} ${a.ms != null ? a.ms + 'ms' : ''}</span></div>
+      <div class="sql">${esc(a.sql || a.error || '')}</div>
+    </div>`).join('') || '<div class="empty">暂无操作</div>'}`;
+}
+
+function renderStages(stages) {
+  if (!stages?.length) return '';
+  return `<div class="stages">${stages.map((s) => `<span class="stage-chip ${s.status}" title="${esc(s.reason || '')}">${esc(s.name)}</span>`).join('')}</div>`;
+}
+
+function renderResultTable(r) {
+  if (!r.rows?.length || !r.fields?.length) return `<div class="empty">执行成功，无返回行${r.changes != null ? `（影响 ${r.changes} 行）` : ''}</div>`;
+  return `<table class="result-table"><thead><tr>${r.fields.map((f) => `<th>${esc(f)}</th>`).join('')}</tr></thead>
+    <tbody>${r.rows.map((row) => `<tr>${r.fields.map((f) => `<td>${esc(row[f] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+async function runConsole() {
+  const provider = state.providers.find((p) => p.id === state.activeProviderId);
+  const sql = $('consoleSql').value.trim();
+  if (!provider || !sql) return;
+  $('consoleMeta').textContent = '执行中…';
+  $('consoleError').textContent = '';
+  try {
+    state.consoleResult = await api(`/api/providers/${encodeURIComponent(provider.id)}/query`, {
+      method: 'POST', body: JSON.stringify({ sql }),
+    });
+    renderInspector();
+    loadAudit();
+  } catch (e) {
+    $('consoleMeta').textContent = '被拦截或执行失败';
+    $('consoleError').textContent = e.message;
+    state.consoleResult = null;
+    loadAudit();
   }
 }
 
-async function confirmWrite(decision) {
-  const sql = window._pendingSql;
-  // 移除确认框
-  document.querySelectorAll('.confirm-box').forEach(b => b.closest('.msg').remove());
-  pushMsg('sys', decision === 'approve' ? '✔ 你批准了这次写操作' : '✖ 你拒绝了这次写操作');
-  busy = true;
-  try {
-    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify({ connectionId: activeConnId, pendingConfirm: { decision, sql } }) });
-    let payload;
-    for (;;) {
-      await new Promise(r => setTimeout(r, 1200));
-      payload = await api(`/api/chat/turn/${turnId}`);
-      if (payload.status !== 'running') break;
-    }
-    if (payload.error) { pushMsg('sys', '❌ ' + esc(payload.error)); return; }
-    renderAiTurn(payload.result);
-  } catch (e) { pushMsg('sys', '❌ ' + esc(e.message)); }
-  busy = false;
+async function loadAudit() {
+  try { state.audit = await api('/api/audit?limit=40'); } catch { state.audit = []; }
+  if (state.tab === 'audit') renderInspector();
 }
 
-function mdLike(s) {
-  // 轻量 markdown：粗体、行内代码、表格
+/* ---------------- 对话 ---------------- */
+function mdLite(s) {
   let h = esc(s);
-  h = h.replace(/`([^`]+)`/g, '<code style="background:rgba(79,140,255,.15);padding:1px 5px;border-radius:4px">$1</code>');
+  h = h.replace(/`([^`]+)`/g, '<code>$1</code>');
   h = h.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  // 表格
   const lines = h.split('\n');
-  let out = [], inTable = false;
-  for (const ln of lines) {
-    if (/^\s*\|.*\|\s*$/.test(ln)) {
-      if (/^\s*\|[\s:|-]+\|\s*$/.test(ln)) continue;
-      const cells = ln.split('|').slice(1, -1).map(x => x.trim());
-      if (!inTable) { out.push('<table class="result-table"><thead><tr>' + cells.map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>'); inTable = true; }
-      else out.push('<tr>' + cells.map(c => `<td>${c}</td>`).join('') + '</tr>');
+  const out = [];
+  let inTable = false;
+  for (const line of lines) {
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      if (/^\s*\|[\s:|-]+\|\s*$/.test(line)) continue;
+      const cells = line.split('|').slice(1, -1).map((x) => x.trim());
+      if (!inTable) { out.push('<table><thead><tr>' + cells.map((c) => `<th>${c}</th>`).join('') + '</tr></thead><tbody>'); inTable = true; }
+      else out.push('<tr>' + cells.map((c) => `<td>${c}</td>`).join('') + '</tr>');
     } else {
       if (inTable) { out.push('</tbody></table>'); inTable = false; }
-      out.push(ln);
+      out.push(line);
     }
   }
   if (inTable) out.push('</tbody></table>');
   return out.join('\n');
 }
 
-/* ---------- 连接模态框 ---------- */
-function openConnModal(connId = null) {
-  editingConnId = connId;
-  $('connErr').textContent = ''; $('connOk').textContent = '';
-  const c = connId ? connections.find(x => x.id === connId) : null;
-  $('connModalTitle').textContent = c ? '编辑连接' : '新建数据库连接';
-  $('f_name').value = c?.name || '';
-  $('f_type').value = c?.type || 'sqlite';
-  $('f_database_sqlite').value = c?.type === 'sqlite' ? (c?.database || '') : '';
-  $('f_host').value = (c && c.type !== 'sqlite') ? (c.host || '') : '127.0.0.1';
-  $('f_port').value = (c && c.type !== 'sqlite') ? (c.port || '') : '';
-  $('f_user').value = (c && c.type !== 'sqlite') ? (c.user || '') : '';
-  $('f_password').value = '';
-  pickMode(c?.mode || 'readonly');
-  onTypeChange();
-  $('connModal').classList.add('show');
-}
-function closeConnModal() { $('connModal').classList.remove('show'); }
-function onTypeChange() {
-  const isSqlite = $('f_type').value === 'sqlite';
-  $('sqliteFields').style.display = isSqlite ? '' : 'none';
-  $('serverFields').style.display = isSqlite ? 'none' : '';
-}
-function pickMode(m) {
-  pickedMode = m;
-  $('modeRO').classList.toggle('sel', m === 'readonly');
-  $('modeRW').classList.toggle('sel', m === 'readwrite');
-}
-function collectConn() {
-  const type = $('f_type').value;
-  const base = {
-    name: $('f_name').value.trim(),
-    type,
-    mode: pickedMode,
+function traceHtml(trace) {
+  if (!trace?.length) return '';
+  const map = {
+    route: ['决策', 'ok'], tools: ['工具', 'ok'], schema: ['结构', 'ok'], tool: ['调用', ''],
+    sql: ['执行', 'warn'], result: ['结果', 'ok'], blocked: ['拦截', 'err'],
+    confirm: ['确认', 'warn'], error: ['错误', 'err'], info: ['信息', ''], prompt: ['提示词', ''],
   };
-  if (type === 'sqlite') {
-    base.database = $('f_database_sqlite').value.trim();
+  return `<div class="trace"><div class="trace-head"><span>执行轨迹</span><span class="line"></span><span>${trace.length} 步</span></div>
+    <div class="trace-body">${trace.map((t) => {
+      const [tag, cls] = map[t.type] || ['·', ''];
+      let val = '';
+      if (t.type === 'sql' || t.type === 'confirm') val = `<code>${esc((t.sql || t.payload?.sql || '').toString().slice(0, 500))}</code>`;
+      else if (t.type === 'result') val = esc(typeof t.payload === 'object' ? `${t.payload.rowCount ?? 0} 行${t.payload.changes != null ? ' · 影响 ' + t.payload.changes : ''}` : t.payload);
+      else if (t.type === 'blocked' || t.type === 'error') val = esc(typeof t.payload === 'string' ? t.payload : JSON.stringify(t.payload));
+      else if (t.type === 'info' || t.type === 'schema' || t.type === 'tools' || t.type === 'route') val = esc(typeof t.payload === 'string' ? t.payload : JSON.stringify(t.payload));
+      else val = esc(typeof t.payload === 'string' ? t.payload : (t.payload ? JSON.stringify(t.payload) : ''));
+      const stages = t.stages ? renderStages(t.stages) : '';
+      return `<div class="trace-item ${cls}"><span class="tag">${tag}</span><span class="val">${val}${stages}</span></div>`;
+    }).join('')}</div></div>`;
+}
+
+function scrollBottom() {
+  const el = $('chatScroll');
+  el.scrollTop = el.scrollHeight;
+}
+
+function hideWelcome() {
+  const w = $('welcome');
+  if (w) w.remove();
+}
+
+function appendMsg(cls, html) {
+  hideWelcome();
+  const d = document.createElement('div');
+  d.className = `msg ${cls}`;
+  d.innerHTML = html;
+  $('chatScroll').appendChild(d);
+  scrollBottom();
+  return d;
+}
+
+function appendRunBlock() {
+  const d = document.createElement('div');
+  d.className = 'msg ai';
+  d.innerHTML = `<div class="answer" style="color:var(--muted)"><span class="spin"></span> <span class="phase">正在规划…</span> <span class="elapsed" style="color:var(--dim)"></span></div>
+    <div class="live-trace"></div>`;
+  hideWelcome();
+  $('chatScroll').appendChild(d);
+  scrollBottom();
+  return d;
+}
+
+function renderConfirm(result) {
+  const risk = result.risk || 'medium';
+  const color = risk === 'high' ? 'var(--err)' : risk === 'medium' ? 'var(--warn)' : 'var(--accent)';
+  const d = appendMsg('ai', '');
+  d.innerHTML = `<div class="confirm">
+      <div class="head">⚠ AI 请求执行写操作
+        <span class="badge" style="color:${color};border-color:${color};margin-left:auto">风险 ${risk}</span></div>
+      <div class="meta">
+        <span>数据源 ${esc(result.providerName || result.providerId || '')}</span>
+        <span>${esc(result.reason || '')}</span>
+      </div>
+      <pre>${esc(result.sql || '')}</pre>
+      ${renderStages(result.stages)}
+      <div class="btns">
+        <button class="primary small" data-approve>✔ 批准执行</button>
+        <button class="danger small" data-reject>✖ 拒绝</button>
+        <span class="token">${esc(result.token || '')}</span>
+      </div>
+    </div>`;
+  d.querySelector('[data-approve]').addEventListener('click', () => confirmWrite('approve', d));
+  d.querySelector('[data-reject]').addEventListener('click', () => confirmWrite('reject', d));
+  scrollBottom();
+}
+
+async function confirmWrite(decision, node) {
+  if (state.busy) return;
+  node?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  appendMsg('sys', decision === 'approve' ? '已批准本次写操作' : '已拒绝本次写操作');
+  await startTurn({ confirm: { decision } });
+}
+
+async function startTurn({ message = null, confirm = null } = {}) {
+  if (state.busy) return;
+  state.busy = true;
+  $('btnSend').disabled = true;
+  $('runState').style.display = '';
+  $('runPhase').textContent = confirm ? '处理确认…' : '规划中…';
+  const run = appendRunBlock();
+  const startedAt = Date.now();
+  const timer = setInterval(() => {
+    const el = run.querySelector('.elapsed');
+    if (el) el.textContent = `· ${Math.round((Date.now() - startedAt) / 1000)}s`;
+  }, 1000);
+
+  try {
+    const body = { sessionId: state.sessionId };
+    if (confirm) Object.assign(body, confirm);
+    else {
+      const targets = [...state.targets].filter((id) => state.providers.some((p) => p.id === id && p.status === 'online'));
+      body.message = message;
+      if (targets.length) body.providerIds = targets;
+    }
+    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify(body) });
+    let payload;
+    for (;;) {
+      await sleep(1000);
+      payload = await api(`/api/chat/turn/${encodeURIComponent(turnId)}`);
+      if (payload.status !== 'running') break;
+      const phaseMap = { queued: '排队中…', thinking: '模型推理中…', schema: '读取表结构…', run_sql: '执行 SQL…', confirm: '等待你的确认…', done: '收尾中…', generating: '生成回答…' };
+      const phase = run.querySelector('.phase');
+      if (phase) phase.textContent = phaseMap[payload.progress?.phase] || payload.progress?.phase || '处理中…';
+      const live = run.querySelector('.live-trace');
+      if (live && payload.progress?.trace) live.innerHTML = traceHtml(payload.progress.trace);
+    }
+    run.remove();
+    if (payload.error) { appendMsg('sys', '❌ ' + esc(payload.error)); return; }
+    const result = payload.result;
+    if (!result) { appendMsg('sys', '❌ 没有返回结果'); return; }
+
+    if (result.status === 'needs_confirmation') { renderConfirm(result); return; }
+    if (result.status === 'error') {
+      appendMsg('ai', `<div class="answer" style="color:var(--err)">${esc(result.answer || '执行失败')}</div>${traceHtml(result.trace)}`);
+      return;
+    }
+    appendMsg('ai', `<div class="answer">${mdLite(result.answer || '')}</div>${traceHtml(result.trace)}`);
+    if ((result.trace || []).some((t) => t.type === 'result' || t.type === 'sql')) {
+      loadSchema();
+      loadAudit();
+    }
+  } catch (e) {
+    run.remove();
+    appendMsg('sys', '❌ ' + esc(e.message));
+  } finally {
+    clearInterval(timer);
+    state.busy = false;
+    $('btnSend').disabled = false;
+    $('runState').style.display = 'none';
+  }
+}
+
+async function loadChatState() {
+  try {
+    const st = await api(`/api/chat/state?sessionId=${encodeURIComponent(state.sessionId)}`);
+    const el = $('chatScroll');
+    el.querySelectorAll('.msg').forEach((n) => n.remove());
+    for (const m of st.history || []) {
+      appendMsg(m.role === 'user' ? 'user' : 'ai', m.role === 'user' ? esc(m.content) : `<div class="answer">${mdLite(m.content)}</div>`);
+    }
+    if (st.pending) {
+      appendMsg('sys', '有一个待确认的写操作（刷新前）');
+      renderConfirm({
+        sql: st.pending.sql, purpose: st.pending.purpose, risk: st.pending.risk,
+        token: st.pending.token, providerName: st.pending.providerName,
+        stages: [],
+      });
+    }
+  } catch { /* 首次无会话 */ }
+}
+
+/* ---------------- 数据源接入模态框 ---------------- */
+function openProviderModal(editId = null) {
+  state.editingId = editId;
+  $('providerErr').textContent = '';
+  $('providerOk').textContent = '';
+  const p = editId ? state.providers.find((x) => x.id === editId) : null;
+  $('providerModalTitle').textContent = p ? '编辑数据源' : '接入数据源';
+  $('pName').value = p?.name || '';
+  pickKind(p?.kind || 'builtin');
+  if (p && p.kind === 'builtin') {
+    $('pType').value = p.type || 'sqlite';
+    state.pickedType = p.type || 'sqlite';
+    renderBuiltinFields(p.config || {});
   } else {
-    base.host = $('f_host').value.trim();
-    base.port = $('f_port').value.trim();
-    base.user = $('f_user').value.trim();
-    base.password = $('f_password').value;
-    base.database = $('f_database').value.trim();
+    renderBuiltinFields({});
+  }
+  if (p && p.kind === 'stdio') {
+    $('pCmd').value = p.config.cmd || '';
+    $('pArgs').value = (p.config.args || []).join(' ');
+    $('pCwd').value = p.config.cwd || '';
+  }
+  if (p && p.kind === 'http') {
+    $('pUrl').value = p.config.url || '';
+    $('pHeaders').value = p.config.headers ? JSON.stringify(p.config.headers) : '';
+  }
+  if (p && p.kind === 'mcp') {
+    $('pMcpTransport').value = p.config.transport || 'stdio';
+    $('pMcpCmd').value = p.config.cmd || '';
+    $('pMcpArgs').value = (p.config.args || []).join(' ');
+    $('pMcpUrl').value = p.config.url || '';
+    $('pMcpDialect').value = p.dialect || '';
+    $('pMcpTool').value = p.config.tool || '';
+    onMcpTransport();
+  }
+  pickMode(p?.mode || 'readonly');
+  $('providerModal').classList.add('show');
+}
+
+function pickKind(kind) {
+  state.pickedKind = kind;
+  document.querySelectorAll('#kindTabs button').forEach((b) => b.classList.toggle('active', b.dataset.kind === kind));
+  $('kindBuiltin').style.display = kind === 'builtin' ? '' : 'none';
+  $('kindStdio').style.display = kind === 'stdio' ? '' : 'none';
+  $('kindHttp').style.display = kind === 'http' ? '' : 'none';
+  $('kindMcp').style.display = kind === 'mcp' ? '' : 'none';
+}
+
+function pickMode(mode) {
+  state.pickedMode = mode;
+  $('modeRO').classList.toggle('sel', mode === 'readonly');
+  $('modeRW').classList.toggle('sel', mode === 'readwrite');
+}
+
+function pickLlm(p) {
+  state.pickedLlm = p;
+  document.querySelectorAll('#llmSeg button').forEach((b) => b.classList.toggle('active', b.dataset.llm === p));
+  $('llmReal').style.display = p === 'llamaserver' ? '' : 'none';
+}
+
+function renderBuiltinFields(values = {}) {
+  const type = state.types.find((t) => t.id === $('pType').value) || state.types[0];
+  if (!type) { $('builtinFields').innerHTML = '<div class="tip">类型信息加载中…</div>'; return; }
+  state.pickedType = type.id;
+  const fieldHtml = type.fields.map((f) => `<div class="form-row"><label>${esc(f.label)}${f.required ? ' *' : ''}</label>
+    <input id="cfg_${esc(f.name)}" type="${f.type === 'password' ? 'password' : f.type === 'number' ? 'number' : 'text'}"
+      placeholder="${esc(f.placeholder || '')}" value="${esc(values[f.name] ?? '')}"></div>`).join('');
+  $('builtinFields').innerHTML = `<div class="form-grid">${fieldHtml}</div>`;
+}
+
+function collectProvider() {
+  const kind = state.pickedKind;
+  const base = { kind, name: $('pName').value.trim(), mode: state.pickedMode };
+  if (kind === 'builtin') {
+    const type = state.types.find((t) => t.id === $('pType').value);
+    base.type = $('pType').value;
+    base.dialect = type?.dialect;
+    base.config = {};
+    for (const f of type?.fields || []) {
+      const el = $(`cfg_${f.name}`);
+      if (el) base.config[f.name] = el.value;
+    }
+  } else if (kind === 'stdio') {
+    base.config = {
+      cmd: $('pCmd').value.trim(),
+      args: $('pArgs').value.trim() ? $('pArgs').value.trim().split(/\s+/) : [],
+      cwd: $('pCwd').value.trim() || undefined,
+    };
+    base.dialect = 'unknown';
+  } else if (kind === 'http') {
+    let headers = {};
+    try { headers = $('pHeaders').value.trim() ? JSON.parse($('pHeaders').value) : {}; } catch { throw new Error('请求头不是合法 JSON'); }
+    base.config = { url: $('pUrl').value.trim(), headers };
+    base.dialect = 'unknown';
+  } else {
+    const transport = $('pMcpTransport').value;
+    base.config = {
+      transport,
+      cmd: transport === 'stdio' ? $('pMcpCmd').value.trim() : undefined,
+      args: transport === 'stdio' && $('pMcpArgs').value.trim() ? $('pMcpArgs').value.trim().split(/\s+/) : [],
+      url: transport === 'http' ? $('pMcpUrl').value.trim() : undefined,
+      tool: $('pMcpTool').value.trim() || undefined,
+    };
+    base.dialect = $('pMcpDialect').value.trim() || 'unknown';
   }
   return base;
 }
 
-$('btnAddConn').onclick = () => openConnModal();
-$('f_type').onchange = onTypeChange;
-$('btnTestConn').onclick = async () => {
-  $('connErr').textContent = ''; $('connOk').textContent = '';
-  const body = collectConn();
-  if (editingConnId && !body.password) body.password = undefined; // 编辑时留空=保留原密码
-  $('btnTestConn').textContent = '测试中…';
+async function testProvider() {
+  $('providerErr').textContent = '';
+  $('providerOk').textContent = '';
+  $('btnTestProvider').disabled = true;
+  $('btnTestProvider').textContent = '测试中…';
   try {
-    const r = await api('/api/connections/test', { method: 'POST', body: JSON.stringify(body) });
-    if (r.ok) $('connOk').textContent = '✔ 连接成功' + (r.info?.version ? ' · ' + r.info.version : '');
-    else $('connErr').textContent = '✖ ' + (r.error || '连接失败');
-  } catch (e) { $('connErr').textContent = '✖ ' + e.message; }
-  $('btnTestConn').textContent = '测试连接';
-};
-$('btnSaveConn').onclick = async () => {
-  $('connErr').textContent = ''; $('connOk').textContent = '';
-  const body = collectConn();
-  if (editingConnId && !body.password) delete body.password;
-  try {
-    if (editingConnId) {
-      await api(`/api/connections/${editingConnId}`, { method: 'PUT', body: JSON.stringify(body) });
+    const payload = collectProvider();
+    const r = await api('/api/providers/test', { method: 'POST', body: JSON.stringify(payload) });
+    if (r.ok) {
+      $('providerOk').textContent = `✔ 连接成功${r.info?.version ? ' · ' + String(r.info.version).slice(0, 50) : ''}${r.info?.tables != null ? ' · ' + r.info.tables + ' 张表' : ''}`;
     } else {
-      const c = await api('/api/connections', { method: 'POST', body: JSON.stringify(body) });
-      activeConnId = c.id;
+      $('providerErr').textContent = `✖ ${r.error || '连接失败'}`;
     }
-    closeConnModal();
-    await loadConnections();
-    selectConn(activeConnId);
-  } catch (e) { $('connErr').textContent = '✖ ' + e.message; }
-};
+  } catch (e) {
+    $('providerErr').textContent = `✖ ${e.message}`;
+  } finally {
+    $('btnTestProvider').disabled = false;
+    $('btnTestProvider').textContent = '测试连接';
+  }
+}
 
-/* ---------- 设置 ---------- */
+async function saveProvider() {
+  $('providerErr').textContent = '';
+  $('btnSaveProvider').disabled = true;
+  try {
+    const payload = collectProvider();
+    if (!payload.name) throw new Error('请填写数据源名称');
+    let saved;
+    if (state.editingId) saved = await api(`/api/providers/${encodeURIComponent(state.editingId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+    else saved = await api('/api/providers', { method: 'POST', body: JSON.stringify(payload) });
+    closeModal('providerModal');
+    await refreshAll();
+    if (saved?.id) { state.targets.add(saved.id); selectProvider(saved.id); }
+  } catch (e) {
+    $('providerErr').textContent = `✖ ${e.message}`;
+  } finally {
+    $('btnSaveProvider').disabled = false;
+  }
+}
+
+function onMcpTransport() {
+  const t = $('pMcpTransport').value;
+  $('mcpStdio').style.display = t === 'stdio' ? '' : 'none';
+  $('mcpHttp').style.display = t === 'http' ? '' : 'none';
+}
+
+/* ---------------- 设置 ---------------- */
 async function openSettings() {
-  const s = await api('/api/llm');
-  const sec = await api('/api/security');
-  pickProvider(s.provider);
-  currentModelFile = s.modelFile || '';
-  $('s_temperature').value = s.temperature ?? 0.2;
-  $('s_maxSteps').value = s.maxSteps ?? 8;
-  $('s_confirmWrites').checked = sec.confirmWrites;
+  $('settingsErr').textContent = '';
+  $('sModelFile').innerHTML = '<option value="">（加载中）</option>';
+  try {
+    const models = await api('/api/engine/models');
+    $('sModelFile').innerHTML = models.models.length
+      ? models.models.map((m) => `<option value="${esc(m.file)}">${esc(m.file)} · ${m.sizeGB} GB</option>`).join('')
+      : '<option value="">models/ 目录暂无 GGUF</option>';
+    refreshEngineStatus();
+  } catch { /* ignore */ }
+  pickLlm(state.llm.provider || 'demo');
+  $('sModelFile').value = state.llm.modelFile || '';
+  $('sMaxSteps').value = state.llm.maxSteps ?? 8;
+  $('sTemp').value = state.llm.temperature ?? 0.2;
+  $('sRouter').checked = state.llm.router !== false;
+  $('sConfirm').checked = state.security.confirmWrites !== false;
+  $('sMaxRows').value = state.security.maxRows ?? 200;
+  $('sTimeout').value = state.security.timeoutMs ?? 30000;
   $('settingsModal').classList.add('show');
 }
-function closeSettings() { $('settingsModal').classList.remove('show'); }
-function pickProvider(p) {
-  pickedProvider = p;
-  $('p_demo').classList.toggle('sel', p === 'demo');
-  $('p_llamaserver').classList.toggle('sel', p === 'llamaserver');
-  $('llamaserverFields').style.display = p === 'llamaserver' ? '' : 'none';
-  if (p === 'llamaserver') { refreshEngineModels('s_modelFile2'); refreshLsStatus(); }
-}
-async function refreshLsStatus() {
+
+async function refreshEngineStatus() {
   try {
     const st = await api('/api/llamaserver/status');
-    $('lsStatus').textContent = st.running
-      ? `● 运行中（端口 ${st.port}，GPU 层 ${st.gpuLayers}，模型 ${st.modelFile || ''}）`
-      : (st.binary ? '○ 未启动（首次对话自动拉起）' : '✖ 二进制缺失');
-  } catch { $('lsStatus').textContent = ''; }
+    $('engineStatus').textContent = st.running
+      ? `● 运行中 · 端口 ${st.port} · GPU 层 ${st.gpuLayers} · ${st.modelFile || ''}`
+      : (st.binary ? '○ 待命（首次对话自动拉起）' : '✖ 二进制缺失');
+  } catch { $('engineStatus').textContent = '—'; }
 }
-async function lsStart() {
-  const btn = $('btnLsStart');
-  btn.textContent = '启动中…'; btn.disabled = true;
-  try {
-    const modelFile = $('s_modelFile2').value || undefined;
-    const cfg = await api('/api/llm');
-    await api('/api/llm', { method: 'PUT', body: JSON.stringify({ provider: 'llamaserver', modelFile: modelFile || cfg.modelFile, temperature: Number($('s_temperature').value) || 0.2, maxSteps: Number($('s_maxSteps').value) || 8 }) });
-    const r = await api('/api/llamaserver/start', { method: 'POST' });
-    await refreshLsStatus();
-    pushMsg('sys', `🚀 GPU 加速引擎已就绪（端口 ${r.port}）`);
-  } catch (e) { $('lsStatus').textContent = '✖ ' + e.message; }
-  btn.textContent = '▶ 预启动引擎'; btn.disabled = false;
-}
-async function lsStop() {
-  try { const r = await api('/api/llamaserver/stop', { method: 'POST' }); $('lsStatus').textContent = '○ ' + r.message; } catch (e) { alert(e.message); }
-}
-async function refreshEngineModels(selId) {
-  try {
-    const j = await api('/api/engine/models');
-    const sel = $(selId);
-    if (sel) {
-      sel.innerHTML = j.models.length
-        ? j.models.map(m => `<option value="${esc(m.file)}">${esc(m.file)}（${m.sizeGB} GB）</option>`).join('')
-        : '<option value="">（暂无模型文件）</option>';
-      if (currentModelFile && j.models.some(m => m.file === currentModelFile)) sel.value = currentModelFile;
-    }
-    $('modelsDirTip').textContent = j.modelsDir;
-  } catch { /* ignore */ }
-}
-$('btnSettings').onclick = openSettings;
-$('btnSaveSettings').onclick = async () => {
-  try {
-    const body = {
-      provider: pickedProvider,
-      temperature: Number($('s_temperature').value) || 0.2,
-      maxSteps: Number($('s_maxSteps').value) || 8,
-    };
-    if (pickedProvider === 'llamaserver') body.modelFile = $('s_modelFile2').value;
-    await api('/api/llm', { method: 'PUT', body: JSON.stringify(body) });
-    await api('/api/security', { method: 'PUT', body: JSON.stringify({ confirmWrites: $('s_confirmWrites').checked }) });
-    closeSettings();
-    pushMsg('sys', '⚙ 设置已保存');
-  } catch (e) { alert('保存失败: ' + e.message); }
-};
 
-/* ---------- 模型状态 ---------- */
-$('btnModelStatus').onclick = async () => {
-  const s = await api('/api/llm');
-  if (s.provider === 'demo') { pushMsg('sys', '🧪 当前为演示模式（内置规则引擎，未调用大模型）'); return; }
-  const st = await api('/api/llamaserver/status');
-  if (st.running) {
-    pushMsg('sys', `🚀 推理引擎运行中：端口 ${st.port} · GPU 卸载层数 ${st.gpuLayers} · 模型 ${st.modelFile}（空闲 10 分钟自动停止）`);
-  } else {
-    pushMsg('sys', st.binary ? '🚀 推理引擎待命：下次对话时自动启动（7B 首次加载约 5-40 秒）' : '✖ 推理引擎二进制缺失，请检查 bin/llamaserver/ 目录');
+async function saveSettings() {
+  $('settingsErr').textContent = '';
+  try {
+    await api('/api/llm', {
+      method: 'PUT',
+      body: JSON.stringify({
+        provider: state.pickedLlm,
+        modelFile: $('sModelFile').value || '',
+        maxSteps: Number($('sMaxSteps').value) || 8,
+        temperature: Number($('sTemp').value) || 0.2,
+        router: $('sRouter').checked,
+      }),
+    });
+    await api('/api/security', {
+      method: 'PUT',
+      body: JSON.stringify({
+        confirmWrites: $('sConfirm').checked,
+        maxRows: Number($('sMaxRows').value) || 200,
+        timeoutMs: Number($('sTimeout').value) || 30000,
+      }),
+    });
+    closeModal('settingsModal');
+    await refreshAll();
+    toast('设置已保存');
+  } catch (e) {
+    $('settingsErr').textContent = e.message;
   }
-};
+}
 
-/* ---------- 其他 ---------- */
-$('btnChatReset').onclick = async () => {
-  await api('/api/chat/reset', { method: 'POST' });
-  $('chatMessages').innerHTML = '<div class="msg sys">💡 试试：「看看有哪些表」 · 「统计各部门平均薪资」 · 「给研发部每人涨薪 10%」（读写模式）</div>';
+/* ---------------- 全局刷新 ---------------- */
+async function refreshAll() {
+  try {
+    if (!state.typesLoaded) {
+      const meta = await api('/api/providers/types');
+      state.types = meta.types;
+      state.kinds = meta.kinds;
+      $('pType').innerHTML = meta.types.map((t) => `<option value="${esc(t.id)}">${esc(t.label)}</option>`).join('');
+      state.typesLoaded = true;
+    }
+    const ov = await api('/api/overview');
+    state.providers = ov.providers;
+    state.tools = ov.tools;
+    state.guard = ov.guard;
+    state.security = ov.security;
+    state.llm = ov.llm;
+    for (const id of [...state.targets]) if (!state.providers.some((p) => p.id === id)) state.targets.delete(id);
+    if (!state.activeProviderId && state.providers.length) state.activeProviderId = state.providers[0].id;
+    if (!state.targets.size && state.activeProviderId) state.targets.add(state.activeProviderId);
+    renderChips();
+    renderProviders();
+    if (state.tab === 'schema' && !state.schema) loadSchema();
+    renderInspector();
+    loadAudit();
+    const chatSub = state.providers.length
+      ? `${state.providers.filter((p) => p.status === 'online').length} 个数据源在线 · 工具按能力动态装配 · 本地模型`
+      : '接入数据源后开始提问';
+    $('chatSub').textContent = chatSub;
+  } catch (e) {
+    toast(`加载失败：${e.message}`);
+  }
+}
+
+function toast(text) {
+  appendMsg('sys', esc(text));
+}
+
+/* ---------------- 事件绑定 ---------------- */
+$('btnAddProvider').onclick = () => openProviderModal();
+$('btnSettings').onclick = openSettings;
+$('btnRefresh').onclick = async () => { state.schema = null; await refreshAll(); await loadSchema(); toast('已刷新'); };
+$('btnReset').onclick = async () => {
+  await api('/api/chat/reset', { method: 'POST', body: JSON.stringify({ sessionId: state.sessionId }) });
+  $('chatScroll').innerHTML = '';
+  location.reload();
 };
-$('btnSend').onclick = () => { const t = $('chatText').value.trim(); if (t) { $('chatText').value = ''; sendChat(t); } };
-$('chatText').addEventListener('keydown', (e) => {
+$('btnSdk').onclick = async () => {
+  try {
+    const ov = await api('/api/overview');
+    $('embedClients').textContent = ov.embedClients.length
+      ? JSON.stringify(ov.embedClients, null, 2)
+      : '（暂无注册客户端。运行 sdk/examples/embed-in-cli 即会注册）';
+  } catch { /* ignore */ }
+  $('sdkModal').classList.add('show');
+};
+$('btnSend').onclick = () => {
+  const text = $('chatInput').value.trim();
+  if (!text || state.busy) return;
+  $('chatInput').value = '';
+  appendMsg('user', esc(text));
+  startTurn({ message: text });
+};
+$('chatInput').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btnSend').click(); }
 });
-$('tabSchema').onclick = () => { inspectorTab = 'schema'; renderInspector(); };
-$('tabConsole').onclick = () => { inspectorTab = 'console'; renderInspector(); };
-$('tabLog').onclick = () => { inspectorTab = 'log'; renderInspector(); };
+document.querySelectorAll('.suggestions button').forEach((b) => b.addEventListener('click', () => {
+  $('chatInput').value = b.dataset.q;
+  $('btnSend').click();
+}));
 
-loadConnections();
+document.querySelectorAll('#kindTabs button').forEach((b) => b.addEventListener('click', () => pickKind(b.dataset.kind)));
+document.querySelectorAll('.mode-pick .opt').forEach((o) => o.addEventListener('click', () => pickMode(o.dataset.mode)));
+document.querySelectorAll('#llmSeg button').forEach((b) => b.addEventListener('click', () => pickLlm(b.dataset.llm)));
+$('pType').addEventListener('change', () => renderBuiltinFields({}));
+$('pMcpTransport').addEventListener('change', onMcpTransport);
+$('btnTestProvider').onclick = testProvider;
+$('btnSaveProvider').onclick = saveProvider;
+$('btnSaveSettings').onclick = saveSettings;
+$('btnEngineStart').onclick = async () => {
+  $('engineStatus').textContent = '启动中（首次加载模型可能较慢）…';
+  try { const r = await api('/api/llamaserver/start', { method: 'POST' }); $('engineStatus').textContent = `● 已就绪，端口 ${r.port}`; }
+  catch (e) { $('engineStatus').textContent = `✖ ${e.message}`; }
+};
+$('btnEngineStop').onclick = async () => {
+  try { const r = await api('/api/llamaserver/stop', { method: 'POST' }); $('engineStatus').textContent = r.message; }
+  catch (e) { $('engineStatus').textContent = `✖ ${e.message}`; }
+};
+document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => {
+  state.tab = b.dataset.tab;
+  renderInspector();
+  if (state.tab === 'audit') loadAudit();
+}));
+
+window.closeModal = (id) => $(id).classList.remove('show');
+document.querySelectorAll('.mask').forEach((m) => m.addEventListener('click', (e) => { if (e.target === m) m.classList.remove('show'); }));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.querySelectorAll('.mask.show').forEach((m) => m.classList.remove('show'));
+});
+
+/* SSE：数据源事件（schema_changed / conn_lost）自动刷新 */
+function connectEvents() {
+  try {
+    const es = new EventSource('/api/events/providers');
+    es.addEventListener('provider_event', () => { refreshAll(); });
+    es.onerror = () => { /* 浏览器自动重连 */ };
+  } catch { /* 忽略 */ }
+}
+
+/* 启动 */
+(async () => {
+  await refreshAll();
+  await loadChatState();
+  connectEvents();
+})();
 </script>
 </body>
 </html>
