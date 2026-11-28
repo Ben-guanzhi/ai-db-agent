@@ -3,7 +3,8 @@
  *
  * 小模型对「多点约束」不稳定：依据常常只写一行、交叉核对整段漏掉。
  * 这里只查两件可机械判定的事，不评估内容对错：
- *  1. 依据逐行数量是否等于本轮查询返回的最大行数（COUNT 之类的核对查询只回 1 行，不能拿来当基准）；
+ *  1. 依据逐行数量是否对齐本轮的结果集：优先取与依据条数一致的那条查询，对不上再取最大行数
+ *     （COUNT 之类的核对查询只回 1 行，不能拿来当基准）；
  *  2. 是否有一句交叉核对（合计/核对 … = …）。
  * 不达标由 agent-loop 补写一次，仍不达标则保留原答案并记录 trace。
  */
@@ -36,29 +37,28 @@ function basisRowCount(basis) {
 }
 
 /**
- * 依据要对齐的是结果集本身，不是最后一条语句。deep 提示词自己会补一条 COUNT 交叉核对，
- * 那条只返回 1 行；按「最后一次查询」取基准会把正常答案判成缺行，白跑一次补写。
+ * 依据基准行数 + 缺口一次算完；补写后按新答案重新对齐。
+ * 一轮里可能跑出不同规模的结果集（4 行的分组统计 + 1 行的 COUNT 核对），
+ * 所以按「最后一次查询」或「最大行数」都不全对：优先选与依据实际条数一致的那条，都对不上再取最大。
+ * 依据只有 1 行时不参与匹配——单行依据（漏写其余分组）会因此对上 1 行的 COUNT 查询而被判通过。
+ * @param {string} answer 模型最终回答
  * @param {number[]} rowCounts 本轮每条成功查询的行数
+ * @returns {{expectedRows: number, issues: string[]}} issues 为空 = 通过
  */
-function expectedBasisRows(rowCounts) {
-  const counts = (rowCounts || []).map((n) => Number(n) || 0);
-  return counts.length ? Math.max(...counts) : 0;
-}
-
-/**
- * @returns {string[]} 缺口列表；空数组 = 通过
- */
-function deepIssues(answer, expectedRows) {
+function checkAnswer(answer, rowCounts) {
   const text = String(answer || '');
-  const issues = [];
   const basis = extractSection(text, '依据');
-  if (!basis) issues.push('缺少依据小节');
   const rows = basisRowCount(basis);
+  const counts = (rowCounts || []).map((n) => Number(n) || 0).filter((n) => n > 0);
+  const expectedRows = rows > 1 && counts.includes(rows) ? rows : Math.max(0, ...counts);
+
+  const issues = [];
+  if (!basis) issues.push('缺少依据小节');
   if (expectedRows > 0 && rows !== expectedRows) issues.push(`依据 ${rows} 行，应为 ${expectedRows} 行`);
   if (!/(核对|交叉验证)/.test(text) && !/(合计|总计)[^\n。]{0,40}[=＝][^\n。]{0,20}\d/.test(text)) {
     issues.push('缺少交叉核对句');
   }
-  return issues;
+  return { expectedRows, issues };
 }
 
 function repairPrompt(expectedRows) {
@@ -72,4 +72,4 @@ function repairPrompt(expectedRows) {
   ].join('');
 }
 
-module.exports = { deepIssues, repairPrompt, expectedBasisRows, extractSection, basisRowCount };
+module.exports = { checkAnswer, repairPrompt, extractSection, basisRowCount };

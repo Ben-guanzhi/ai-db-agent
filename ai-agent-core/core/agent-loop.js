@@ -12,6 +12,8 @@
  *   5. 失败即修复：SQL 错误→修正重试（≤2 次），仍失败如实说明
  *   6. 会话记忆压缩（>6 轮）
  */
+const fs = require('node:fs');
+const path = require('node:path');
 const configStore = require('../infra/config');
 const llm = require('../llm/provider');
 const prompts = require('../prompts');
@@ -634,8 +636,7 @@ async function runAgentTurn({
   // deep 档：确定性校验依据行数与核对句，不达标补写一次（演示引擎不参与）
   // 依据要对齐的是结果集，不是最后一条语句：deep 提示词自己会补一条 COUNT 核对，那条只返回 1 行
   if (routeInfo.promptTemplate === 'system.deep' && llmCfg.provider !== 'demo' && queryRowCounts.length) {
-    const expectedRows = answerCheck.expectedBasisRows(queryRowCounts);
-    const issues = answerCheck.deepIssues(finalText, expectedRows);
+    const { expectedRows, issues } = answerCheck.checkAnswer(finalText, queryRowCounts);
     resultMeta = { ...resultMeta, answerCheck: issues.length ? 'retry' : 'passed' };
     if (issues.length) {
       pushTrace(trace, progress, { type: 'check', title: '深度格式校验未通过', payload: issues.join('；') });
@@ -646,8 +647,18 @@ async function runAgentTurn({
           { role: 'user', content: answerCheck.repairPrompt(expectedRows) },
         ], { timeoutMs: llmCfg.timeoutMs, maxTokens: routeInfo.maxTokens });
         const text = String(fixed.content || '').trim();
-        const remaining = text ? answerCheck.deepIssues(text, expectedRows) : issues;
+        const remaining = text ? answerCheck.checkAnswer(text, queryRowCounts).issues : issues;
         if (text && remaining.length < issues.length) finalText = text;
+        if (text && remaining.length) {
+          // 补写仍不通过：把原文落到 data/logs/deep-repair.log，事后才能分辨是标题解析问题还是内容不合格
+          try {
+            const dir = path.join(configStore.DATA_DIR, 'logs');
+            fs.mkdirSync(dir, { recursive: true });
+            fs.appendFileSync(path.join(dir, 'deep-repair.log'), `${JSON.stringify({
+              at: new Date().toISOString(), rowCounts: queryRowCounts, expectedRows, issues, remaining, text,
+            })}\n`, 'utf8');
+          } catch { /* 记录失败不影响主流程 */ }
+        }
         resultMeta = { ...resultMeta, answerCheck: remaining.length ? 'failed' : 'repaired' };
         pushTrace(trace, progress, remaining.length
           ? { type: 'check', title: '补写后仍有缺口', payload: remaining.join('；') }

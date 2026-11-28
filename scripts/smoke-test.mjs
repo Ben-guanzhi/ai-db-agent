@@ -191,7 +191,10 @@ assert.deepEqual(nameById([twin('demo-db', '演示库')]), { 'demo-db': 'run_sql
 ok('后缀撞名去重：同批两者均带指纹且与顺序无关，单独出现仍用干净后缀');
 
 // deep 档回答的确定性校验：依据行数对齐查询行数 + 必须有核对句
-const { deepIssues, repairPrompt, expectedBasisRows } = await load('../ai-agent-core/core/answer-check.js');
+const { repairPrompt, checkAnswer } = await load('../ai-agent-core/core/answer-check.js');
+const deepWith = (n) => ['结论：略。', '依据：',
+  ...Array.from({ length: n }, (_, i) => `- 部门 ${i + 1}：${i + 1} 人／平均 10000 元`),
+  `合计 ${n} = 总人数 ${n}`, '观察：略。', '局限：略。'].join('\n');
 const goodDeep = [
   '结论：研发部 4 人、平均薪资 25500 元，均居首。',
   '依据：',
@@ -203,17 +206,25 @@ const goodDeep = [
   '观察：研发部总额是其余部门的 1.42 倍。',
   '局限：无。',
 ].join('\n');
-assert.deepEqual(deepIssues(goodDeep, 4), []);
+assert.deepEqual(checkAnswer(goodDeep, [4]).issues, []);
 const badDeep = '结论：研发部 4 人，均居首。\n依据：\n- 研发部：4 人／平均 25500 元／合计 102000 元\n观察：研发部最高。';
-const badIssues = deepIssues(badDeep, 4);
+const badIssues = checkAnswer(badDeep, [4]).issues;
 assert.ok(badIssues.some((i) => i.includes('1 行')), badIssues.join('；'));
 assert.ok(badIssues.some((i) => i.includes('核对')), badIssues.join('；'));
 assert.match(repairPrompt(4), /4 行数据/);
-assert.equal(expectedBasisRows([4, 1]), 4);
-assert.equal(expectedBasisRows([1, 4, 1]), 4);
-assert.equal(expectedBasisRows([]), 0);
+// 一轮里两条规模不同的结果集（4 行分组统计 + 1 行 COUNT 核对）：依据按实际条数对齐，对不上回退最大
+assert.deepEqual(checkAnswer(deepWith(4), [4, 5]).issues, []);
+assert.deepEqual(checkAnswer(deepWith(5), [4, 5]).issues, []);
+assert.deepEqual(checkAnswer(deepWith(4), [4, 1]).issues, []);
+assert.equal(checkAnswer(deepWith(3), [4, 5]).expectedRows, 5);
+assert.ok(checkAnswer(deepWith(3), [4, 5]).issues.some((i) => i.includes('应为 5 行')));
+// 只写 1 行依据不得对上 1 行的 COUNT 查询
+assert.equal(checkAnswer(deepWith(1), [4, 1]).expectedRows, 4);
+assert.ok(checkAnswer(deepWith(1), [4, 1]).issues.some((i) => i.includes('应为 4 行')));
+assert.deepEqual(checkAnswer(deepWith(4), []).issues, []);
+assert.equal(checkAnswer(deepWith(4), []).expectedRows, 0);
 ok('deep 校验：依据行数与核对句不达标能被检出，达标不误报');
-ok('deep 校验：COUNT 核对只回 1 行时，基准仍取本轮最大行数');
+ok('deep 校验：多条结果集时优先匹配依据行数（4 行/5 行不误判），单行 COUNT 仍回退最大');
 
 // ---------------- 4. 服务 + 拓扑 A ----------------
 console.log('\n[4] 拓扑 A（Hub）与四种接入');
