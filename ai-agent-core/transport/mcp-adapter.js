@@ -66,7 +66,8 @@ function pickQueryTool(tools, preferred) {
     const exact = tools.find((t) => t.name === preferred);
     if (exact) return exact;
   }
-  return tools.find((t) => /(^|[_-])(query|sql|execute)([_-]|$)/i.test(t.name)) || tools[0] || null;
+  // '.' 也是常见命名空间分隔符（如 facade 的 sql.execute），与 _/- 一并识别。
+  return tools.find((t) => /(^|[._-])(query|sql|execute)([._-]|$)/i.test(t.name)) || tools[0] || null;
 }
 
 function pickSchemaTool(tools) {
