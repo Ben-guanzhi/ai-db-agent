@@ -82,7 +82,15 @@ async function connect(cfg = {}) {
   const transport = cfg.transport === 'http' ? 'http' : 'stdio';
   const binding = transport === 'http'
     ? httpTransport.connect({ url: cfg.url, headers: cfg.headers, timeoutMs: cfg.timeoutMs || 30000 })
-    : stdio.connect({ cmd: cfg.cmd, args: cfg.args || [], cwd: cfg.cwd, env: cfg.env, timeoutMs: cfg.timeoutMs || 30000 });
+    : stdio.connect({
+      cmd: cfg.cmd,
+      args: cfg.args || [],
+      cwd: cfg.cwd,
+      env: cfg.env,
+      timeoutMs: cfg.timeoutMs || 30000,
+      // MCP 帧必须带 jsonrpc 字段；Provider Protocol 的私有帧不带。
+      jsonrpc: true,
+    });
 
   const rpc = makeRpc(binding);
 
@@ -119,6 +127,29 @@ async function connect(cfg = {}) {
   const queryTool = pickQueryTool(tools, cfg.tool);
   const schemaTool = pickSchemaTool(tools);
   const sqlParam = cfg.sqlParam || 'sql';
+
+  // 可选：连接后自动建立会话（facade 的 db.connect）。
+  // 没有这一步，每条 sql.execute 都要显式带 sessionId，而 agent 的 db.execute
+  // 只传 {sql}——手填 extraArgs 极易漏。这里把 sessionId 收进 extraArgs，
+  // 让上层仍然只面对 "执行一条 SQL" 这一个概念。
+  let extraArgs = { ...(cfg.extraArgs || {}) };
+  if (cfg.connectArgs && !extraArgs.sessionId) {
+    const connectTool = tools.find((t) => t.name === 'db.connect');
+    if (connectTool) {
+      try {
+        const result = await call('tools/call', { name: 'db.connect', arguments: cfg.connectArgs });
+        const text = (result?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+        const parsed = JSON.parse(text);
+        if (parsed && parsed.id) {
+          extraArgs = { ...extraArgs, sessionId: parsed.id };
+        }
+      } catch (e) {
+        // 建会话失败不阻断握手：让上层看到 hello 的 execute 能力，但执行时会报明确的错。
+        // 静默降级会掩盖配置错误，所以把原因挂在对象上供 hello 暴露。
+        cfg.__connectError = String(e.message || e);
+      }
+    }
+  }
 
   // 把 MCP 工具转成 Provider 相对工具定义
   const toolDefs = tools.map((t) => ({
@@ -207,7 +238,7 @@ async function connect(cfg = {}) {
       if (method === 'db.schema') return schema({ table: params.table });
       if (method === 'db.execute') {
         if (!queryTool) throw new Error('该 MCP Server 没有可执行的查询工具');
-        const args = { ...(cfg.extraArgs || {}), [sqlParam]: params.sql };
+        const args = { ...extraArgs, [sqlParam]: params.sql };
         const result = await call('tools/call', { name: queryTool.name, arguments: args });
         return { ...parseMcpContent(result), mcpTool: queryTool.name };
       }
@@ -220,7 +251,10 @@ async function connect(cfg = {}) {
       throw new Error(`MCP 适配器不支持方法: ${method}`);
     },
     async callTool(name, args) {
-      return parseMcpContent(await call('tools/call', { name, arguments: args || {} }));
+      // 与 db.execute 同源：把会话等固定参数注入，否则调用方每次都要自己补
+      // sessionId，漏掉就是「unknown session」这种运行期才发现的错。
+      const merged = { ...extraArgs, ...(args || {}) };
+      return parseMcpContent(await call('tools/call', { name, arguments: merged }));
     },
     async close() {
       await binding.close().catch(() => {});

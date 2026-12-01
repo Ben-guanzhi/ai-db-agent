@@ -4,7 +4,7 @@
  */
 const { spawn } = require('node:child_process');
 
-function connect({ cmd, args = [], cwd, env, timeoutMs = 30000, shell = process.platform === 'win32' }) {
+function connect({ cmd, args = [], cwd, env, timeoutMs = 30000, shell = process.platform === 'win32', jsonrpc = false }) {
   if (!cmd) throw new Error('stdio 传输缺少 cmd');
 
   const proc = spawn(cmd, args, {
@@ -75,11 +75,17 @@ function connect({ cmd, args = [], cwd, env, timeoutMs = 30000, shell = process.
           reject(new Error(`stdio Provider 调用超时（${method}）`));
         }, timeoutMs);
         pending.set(id, { resolve, reject, timer });
-        proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+        // MCP 是 JSON-RPC 2.0，帧里必须有 "jsonrpc":"2.0"；Provider Protocol 的
+        // 私有帧没有这个字段。默认不写以保持既有 stdio Provider 兼容，
+        // 由 mcp 适配器显式开启。
+        const frame = jsonrpc ? { jsonrpc: '2.0', id, method, params } : { id, method, params };
+        proc.stdin.write(`${JSON.stringify(frame)}\n`);
       });
     },
     notify(method, params = {}) {
-      if (!closed) proc.stdin.write(`${JSON.stringify({ method, params })}\n`);
+      if (closed) return;
+      const frame = jsonrpc ? { jsonrpc: '2.0', method, params } : { method, params };
+      proc.stdin.write(`${JSON.stringify(frame)}\n`);
     },
     async close() {
       if (closed) return;

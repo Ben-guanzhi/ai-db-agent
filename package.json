@@ -12,7 +12,8 @@
     "start": "node ai-agent-core/server.js",
     "dev": "node --watch ai-agent-core/server.js",
     "smoke": "node scripts/smoke-test.mjs",
-    "test": "node scripts/smoke-test.mjs && node scripts/test-inline-extract.cjs && node scripts/check-deps.cjs"
+    "test": "node scripts/smoke-test.mjs && node scripts/test-inline-extract.cjs && node scripts/check-deps.cjs",
+    "test:facade": "node scripts/mcp-facade-e2e-test.cjs"
   },
   "dependencies": {
     "express": "^4.21.2",
