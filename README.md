@@ -203,6 +203,23 @@ npm test          # smoke + 内联工具解析 + 内部依赖检查
 
 冒烟测试使用隔离的临时数据目录（`AI_DB_AGENT_DATA_DIR`），不会改动真实配置。
 
+## 内置 Provider 的回退移除条件
+
+内置 Provider（`providers/sqlite|mysql|postgres|mssql`）保留是经过裁定的过渡方案，
+不是永久架构。只有**同时**满足以下条件才允许删除内置 Provider，改为全部经
+`mcp-facade` 接入：
+
+1. `mcp-facade` 的 stdio 与 HTTP 两种 transport 连续 **两个发布周期** 稳定，
+   且 `scripts/mcp-facade-e2e-test.cjs` 或等价 e2e 在 CI 连续全绿；
+2. mcp-facade 覆盖内置 Provider 当前承担的全部能力（连接/会话、目录树、执行、
+   风险门禁与确认令牌、结果形状），并有一条真实 SQLite + 一条网络数据库的回归；
+3. `data/config.json` 的 v1 connections 迁移到 MCP provider 配置有自动化脚本，
+   且旧配置在迁移失败时可回滚；
+4. 文档与示例不再默认内置 Provider。
+
+未满足前，内置 Provider 是受支持的回退路径，不得以“架构上应该走 facade”为由
+提前删除。满足后删除也应保留一个版本的兼容读取层，避免用户配置静默失效。
+
 ## 安全与已知边界
 
 - 服务仅监听 `127.0.0.1`；`data/config.json` 含数据库密码明文，请勿提交或分享。
