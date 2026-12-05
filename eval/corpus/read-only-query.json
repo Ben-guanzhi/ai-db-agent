@@ -1,0 +1,8 @@
+{
+  "id": "replay-corpus-readonly-1",
+  "recordedAt": "2026-12-05T00:00:00.000Z",
+  "events": [
+    { "seq": 0, "type": "sql", "sql": "SELECT id, email FROM users WHERE id = 1", "status": "ok" },
+    { "seq": 1, "type": "job-step", "status": "succeeded", "detail": "snapshot complete" }
+  ]
+}

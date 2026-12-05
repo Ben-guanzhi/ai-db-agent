@@ -1,0 +1,9 @@
+{
+  "id": "replay-corpus-job-1",
+  "recordedAt": "2026-12-05T00:00:00.000Z",
+  "events": [
+    { "seq": 0, "type": "job-step", "status": "succeeded", "detail": "create table" },
+    { "seq": 1, "type": "job-step", "status": "not_supported", "detail": "engine has no packages reader" },
+    { "seq": 2, "type": "job-step", "status": "skipped", "detail": "cleanup deferred" }
+  ]
+}
