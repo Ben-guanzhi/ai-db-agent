@@ -132,7 +132,8 @@ async function main() {
     ]);
     const res = evaluate(session, rules);
     assert.equal(res.allPass, true);
-    assert.equal(res.results.length, 4);
+    // v5 #13 扩充语义评测后默认评测集为 7 条（4 原有 + 3 语义）。
+    assert.equal(res.results.length, 7);
     // 不诚实状态会被抓出。
     const dishonest = recordSession([{ type: 'job-step', status: 'ok' }]);
     assert.equal(evaluate(dishonest, [RULES.jobStepsHonest]).allPass, false);

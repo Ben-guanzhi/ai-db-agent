@@ -12,12 +12,13 @@
     "start": "node ai-agent-core/server.js",
     "dev": "node --watch ai-agent-core/server.js",
     "smoke": "node scripts/smoke-test.mjs",
-    "test": "node scripts/smoke-test.mjs && node scripts/test-inline-extract.cjs && node scripts/check-deps.cjs && node scripts/test-job-replay.cjs && node scripts/test-eval-gate.cjs",
+    "test": "node scripts/smoke-test.mjs && node scripts/test-inline-extract.cjs && node scripts/check-deps.cjs && node scripts/test-job-replay.cjs && node scripts/test-eval-gate.cjs && node ai-agent-core/core/advice_test.js",
     "test:facade": "node scripts/mcp-facade-e2e-test.cjs",
     "test:replay": "node scripts/test-job-replay.cjs",
     "test:eval-gate": "node scripts/test-eval-gate.cjs",
     "eval:gate": "node scripts/eval-gate.cjs",
-    "eval:gate:harden": "node scripts/eval-gate.cjs --harden"
+    "eval:gate:harden": "node scripts/eval-gate.cjs --harden",
+    "eval:gate:ci": "node scripts/eval-gate-ci.cjs"
   },
   "dependencies": {
     "express": "^4.21.2",

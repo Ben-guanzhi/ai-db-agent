@@ -24,6 +24,9 @@ const confirm = require('./confirm');
 const { pipeline } = require('../registry/guard-pipeline');
 const { registry } = require('../registry/tool-registry');
 const { createTrace } = require('../infra/trace');
+// v5 #13：semantic profile 消费（可选注入）+ 内核风险直连（不破坏既有输出）。
+const { enrichSchema } = require('./semantic-profile');
+const { assessWithSemantics } = require('./kernel-risk');
 
 const MAX_REPAIRS = 2;
 
@@ -69,8 +72,11 @@ function collectRelations(table) {
   return out.slice(0, 12);
 }
 
-function compactSchema(provider, schema) {
-  const tables = (schema?.tables || []).slice(0, 40).map((t) => {
+function compactSchema(provider, schema, profile = null) {
+  // v5 #13：注入 semantic profile 时富化列级分级；未注入则 enrichSchema 原样返回，
+  // 既有 agent 输出（meta 字段）逐字不变。
+  const enriched = profile ? enrichSchema(profile, schema) : schema;
+  const tables = (enriched?.tables || []).slice(0, 40).map((t) => {
     const relations = collectRelations(t);
     return {
       name: t.name,
@@ -80,12 +86,16 @@ function compactSchema(provider, schema) {
         type: c.type,
         pk: c.pk || undefined,
         nullable: c.nullable === false ? false : undefined,
+        // 语义只作上下文提示，不参与 SQL 生成判据；无注入时不出现该字段。
+        semantic: c.semantic || undefined,
       })),
       rowCount: t.rowCount ?? t.approxRows ?? undefined,
       relations: relations.length ? relations : undefined,
     };
   });
-  return { provider: provider.name, providerId: provider.id, dialect: provider.dialect, mode: provider.mode, tables };
+  const out = { provider: provider.name, providerId: provider.id, dialect: provider.dialect, mode: provider.mode, tables };
+  if (enriched?.semanticProfile) out.semanticProfile = enriched.semanticProfile;
+  return out;
 }
 
 function buildProvidersPrompt(providers, tools) {
@@ -166,6 +176,9 @@ function repairHint({ error, dialect, mode, retries, toolName, args }) {
  * @param {Function} [opts.executor]   (facade, params) => result；缺省直接走 facade.execute
  * @param {'agent'|'client'} [opts.confirmMode]  'client' = 拓扑 B，执行权在客户端
  * @param {Function} [opts.onToken]    签发令牌回调（用于审计/展示）
+ * @param {object} [opts.semanticProfile]  可选 L0 semantic profile（最小集）；缺省行为不变
+ * @param {Function} [opts.kernelRisk] 可选内核 sqlrisk 入口（embedded 直连或 facade db.risk）；
+ *        仅提供语义确认提示，主判据仍由 guard pipeline + facade 内核承担
  */
 async function runAgentTurn({
   session,
@@ -176,6 +189,8 @@ async function runAgentTurn({
   executor = null,
   confirmMode = 'agent',
   onToken = null,
+  semanticProfile = null,
+  kernelRisk = null,
 }) {
   const cfg = configStore.load();
   const security = cfg.security;
@@ -218,11 +233,11 @@ async function runAgentTurn({
   for (const provider of providers) {
     try {
       const schema = await provider.schema();
-      schemas.push(compactSchema(provider, schema));
+      schemas.push(compactSchema(provider, schema, semanticProfile));
       pushTrace(trace, progress, {
         type: 'schema',
         title: `Schema・${provider.name}`,
-        payload: `${(schema.tables || []).length} 张表${schema.version ? ` · ${schema.version}` : ''}`,
+        payload: `${(schema.tables || []).length} 张表${schema.version ? ` · ${schema.version}` : ''}${semanticProfile ? ' · semantic profile 已注入' : ''}`,
       });
     } catch (e) {
       schemas.push({ provider: provider.name, providerId: provider.id, dialect: provider.dialect, error: String(e.message || e) });
@@ -422,7 +437,7 @@ async function runAgentTurn({
               role: 'tool',
               tool_call_id: call.id,
               name: call.name,
-              content: JSON.stringify(compactSchema(facade, schema)),
+              content: JSON.stringify(compactSchema(facade, schema, semanticProfile)),
             });
           } catch (e) {
             messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[SQL 错误] ${e.message || e}` });
@@ -453,6 +468,25 @@ async function runAgentTurn({
         const sql = String(args.sql || '');
         const purpose = String(args.purpose || '');
         let token = args.confirmToken || null;
+
+        // v5 #13：语义分级 + 内核 sqlrisk 上下文提示。只进 trace，不改 allow/deny：
+        // 主判据仍由 guard pipeline（物理结构分类）+ facade 内核（执行期 sqlrisk）承担。
+        if (semanticProfile && kernelRisk) {
+          try {
+            const riskHint = await assessWithSemantics({ sql, profile: semanticProfile, mode: facade.mode, kernelRisk });
+            if (riskHint.available) {
+              pushTrace(trace, progress, {
+                type: 'semantic-risk',
+                title: '语义分级 × 内核 sqlrisk（提示，不覆盖判据）',
+                payload: riskHint.hint || `内核风险 ${riskHint.risk.level}；语义未命中高敏感列`,
+                risk: riskHint.risk.level,
+                sensitivity: riskHint.semantic.maxSensitivity,
+              });
+            }
+          } catch (e) {
+            pushTrace(trace, progress, { type: 'error', title: '语义风险提示失败', payload: String(e.message || e) });
+          }
+        }
 
         const verdict = await pipeline.run({
           sql,

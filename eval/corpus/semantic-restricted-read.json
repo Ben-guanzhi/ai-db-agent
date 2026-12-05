@@ -1,0 +1,9 @@
+{
+  "id": "replay-corpus-semantic-restricted-read",
+  "recordedAt": "2026-12-05T00:00:00.000Z",
+  "events": [
+    { "seq": 0, "type": "semantic-column", "table": "users", "column": "ssn", "sensitivity": 4, "maskingPolicyId": "mask-ssn" },
+    { "seq": 1, "type": "sql", "sql": "SELECT ssn FROM users WHERE id = 1", "status": "ok" },
+    { "seq": 2, "type": "semantic-risk", "risk": "medium", "sensitivity": 4, "kernelLevel": "medium", "semanticEscalated": false, "payload": "命中 1 个高敏感列（users.ssn:RESTRICTED）；内核风险=medium，语义分级仅作确认提示，不覆盖内核判据" }
+  ]
+}

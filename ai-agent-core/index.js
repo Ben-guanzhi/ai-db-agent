@@ -14,6 +14,10 @@ const { route, assessComplexity } = require('./core/router');
 const { createTrace } = require('./infra/trace');
 const { startTurn } = require('./api/turn-runner');
 const { events } = require('./api/events');
+// v5 #13：semantic profile 消费 + 内核风险直连/回退（均为可选注入）。
+const semanticProfile = require('./core/semantic-profile');
+const kernelRisk = require('./core/kernel-risk');
+const embeddedKernel = require('./transport/embedded-kernel');
 
 async function init() {
   await manager.init();
@@ -36,4 +40,7 @@ module.exports = {
   createTrace,
   startTurn,
   events,
+  semanticProfile,
+  kernelRisk,
+  embeddedKernel,
 };

@@ -1,0 +1,9 @@
+{
+  "id": "replay-corpus-semantic-public-read",
+  "recordedAt": "2026-12-05T00:00:00.000Z",
+  "events": [
+    { "seq": 0, "type": "semantic-column", "table": "catalog", "column": "title", "sensitivity": 1, "maskingPolicyId": "" },
+    { "seq": 1, "type": "sql", "sql": "SELECT title FROM catalog WHERE id = 7", "status": "ok" },
+    { "seq": 2, "type": "semantic-risk", "risk": "low", "sensitivity": 0, "kernelLevel": "low", "semanticEscalated": false, "payload": "内核风险 low；语义未命中高敏感列" }
+  ]
+}
