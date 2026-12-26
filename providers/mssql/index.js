@@ -42,11 +42,22 @@ async function testConnection(cfg) {
   }
 }
 
-async function execute(cfg, sqlText, readOnly) {
+async function execute(cfg, sqlText, readOnly, opts = {}) {
+  const signal = opts.signal;
   const pool = await makePool(cfg);
+  let req = null;
+  let aborted = false;
+  const onAbort = () => {
+    if (aborted) return;
+    aborted = true;
+    try { req?.cancel(); } catch { /* ignore */ }
+    try { pool.close(); } catch { /* ignore */ }
+  };
   try {
-    const req = pool.request();
-    if (readOnly) await req.query('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED');
+    if (signal?.aborted) { onAbort(); throw new Error('查询已被取消'); }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (readOnly) await pool.request().query('SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED');
+    req = pool.request();
     const trimmed = String(sqlText).trim().replace(/;\s*$/, '');
     const r = await req.query(trimmed);
     if (/^\s*(SELECT|WITH|EXPLAIN)\b/i.test(trimmed)) {
@@ -54,6 +65,7 @@ async function execute(cfg, sqlText, readOnly) {
     }
     return { rows: [], rowCount: r.rowsAffected?.[0] ?? 0, fields: [], changes: r.rowsAffected?.[0] ?? 0 };
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     try { await pool.close(); } catch { /* ignore */ }
   }
 }
@@ -109,4 +121,5 @@ function create({ id, name, connection, mode, options = {}, guard = {}, confirm 
   return provider;
 }
 
-module.exports = { type: 'mssql', dialect, label, fields, create, driver: { testConnection, execute, getSchema } };
+const driver = { testConnection, execute, getSchema, cancellable: true };
+module.exports = { type: 'mssql', dialect, label, fields, create, driver };

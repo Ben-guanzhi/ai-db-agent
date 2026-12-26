@@ -53,7 +53,20 @@ async function callClient(client, payload, { timeoutMs = 120000 } = {}) {
   }
 
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`客户端返回 ${res.status}：${data.error || data.message || '回调失败'}`);
+  if (!res.ok) {
+    const errObj = data && typeof data.error === 'object' && data.error !== null ? data.error : null;
+    const msg = errObj?.message || data.error || data.message || '回调失败';
+    const err = new Error(`客户端返回 ${res.status}：${msg}`);
+    if (errObj?.code) err.code = errObj.code;
+    else if (res.status === 403 || res.status === 401) err.code = 'GUARD_DENIED';
+    throw err;
+  }
+  if (data && data.ok === false && data.error) {
+    const errObj = typeof data.error === 'object' ? data.error : { message: String(data.error) };
+    const err = new Error(errObj.message || '客户端执行失败');
+    if (errObj.code) err.code = errObj.code;
+    throw err;
+  }
   return data;
 }
 

@@ -845,42 +845,74 @@ function appendRunBlock() {
 }
 
 function renderConfirm(result) {
+  const queue = (Array.isArray(result.queue) && result.queue.length) ? result.queue : [result];
   const risk = result.risk || 'medium';
   const color = risk === 'high' ? 'var(--err)' : risk === 'medium' ? 'var(--warn)' : 'var(--accent)';
   const d = appendMsg('ai', '');
+  const listHtml = queue.map((q, idx) => `
+      <div class="confirm-queue-item" style="margin-top:${idx === 0 ? 0 : 10}px">
+        <div class="meta">
+          <span>#${idx + 1} 数据源 ${esc(q.providerName || q.providerId || '')}</span>
+          <span>风险 ${esc(q.risk || 'medium')}</span>
+        </div>
+        <pre>${esc(q.sql || '')}</pre>
+        ${queue.length > 1 ? `<div class="btns">
+          <button class="primary small" data-item-approve="${idx}">仅批准 #${idx + 1}</button>
+          <button class="danger small" data-item-reject="${idx}">仅拒绝 #${idx + 1}</button>
+        </div>` : ''}
+      </div>`).join('');
   d.innerHTML = `<div class="confirm">
-      <div class="head">⚠ AI 请求执行写操作
+      <div class="head">⚠ AI 请求执行写操作${queue.length > 1 ? `（待确认 ${queue.length} 项）` : ''}
         <span class="badge" style="color:${color};border-color:${color};margin-left:auto">风险 ${risk}</span></div>
-      <div class="meta">
-        <span>数据源 ${esc(result.providerName || result.providerId || '')}</span>
-        <span>${esc(result.reason || '')}</span>
-      </div>
-      <pre>${esc(result.sql || '')}</pre>
+      ${listHtml}
       ${renderStages(result.stages)}
-      <div class="btns">
-        <button class="primary small" data-approve>✔ 批准执行</button>
-        <button class="danger small" data-reject>✖ 拒绝</button>
-        <span class="token">${esc(result.token || '')}</span>
+      <div class="btns" style="margin-top:10px">
+        <button class="primary small" data-approve-all>${queue.length > 1 ? '✔ 全部批准' : '✔ 批准执行'}</button>
+        <button class="danger small" data-reject-all>${queue.length > 1 ? '✖ 全部拒绝' : '✖ 拒绝'}</button>
+        ${queue.length > 1 ? '<span class="token">也可逐项确认剩余项</span>' : `<span class="token">${esc(result.token || '')}</span>`}
       </div>
     </div>`;
-  d.querySelector('[data-approve]').addEventListener('click', () => confirmWrite('approve', d));
-  d.querySelector('[data-reject]').addEventListener('click', () => confirmWrite('reject', d));
+  d.querySelector('[data-approve-all]').addEventListener('click', () => {
+    if (queue.length === 1) confirmWrite('approve', d, { token: queue[0].token });
+    else confirmBatch(d, queue.map((q) => ({ token: q.token, decision: 'approve' })), 'approve');
+  });
+  d.querySelector('[data-reject-all]').addEventListener('click', () => {
+    if (queue.length === 1) confirmWrite('reject', d, { token: queue[0].token });
+    else confirmBatch(d, queue.map((q) => ({ token: q.token, decision: 'reject' })), 'reject');
+  });
+  d.querySelectorAll('[data-item-approve]').forEach((b) => b.addEventListener('click', () => {
+    const q = queue[Number(b.dataset.itemApprove)];
+    confirmWrite('approve', d, { token: q.token });
+  }));
+  d.querySelectorAll('[data-item-reject]').forEach((b) => b.addEventListener('click', () => {
+    const q = queue[Number(b.dataset.itemReject)];
+    confirmWrite('reject', d, { token: q.token });
+  }));
   scrollBottom();
 }
 
-async function confirmWrite(decision, node) {
+async function confirmWrite(decision, node, extra = {}) {
   if (state.busy) return;
   node?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-  appendMsg('sys', decision === 'approve' ? '已批准本次写操作' : '已拒绝本次写操作');
-  await startTurn({ confirm: { decision } });
+  appendMsg('sys', decision === 'approve' ? '已批准写操作' : '已拒绝写操作');
+  await startTurn({ confirmBody: { decision, ...extra } });
 }
 
-async function startTurn({ message = null, confirm = null } = {}) {
+async function confirmBatch(node, items, remainingDecision) {
+  if (state.busy) return;
+  node?.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+  const ok = items.filter((i) => i.decision === 'approve').length;
+  const no = items.length - ok;
+  appendMsg('sys', `批量确认：批准 ${ok} 项，拒绝 ${no} 项`);
+  await startTurn({ confirmBody: { items, remainingDecision } });
+}
+
+async function startTurn({ message = null, confirmBody = null } = {}) {
   if (state.busy) return;
   state.busy = true;
   $('btnSend').disabled = true;
   $('runState').style.display = '';
-  $('runPhase').textContent = confirm ? '处理确认…' : '规划中…';
+  $('runPhase').textContent = confirmBody ? '处理确认…' : '规划中…';
   const run = appendRunBlock();
   const startedAt = Date.now();
   const timer = setInterval(() => {
@@ -890,13 +922,16 @@ async function startTurn({ message = null, confirm = null } = {}) {
 
   try {
     const body = { sessionId: state.sessionId };
-    if (confirm) Object.assign(body, confirm);
-    else {
+    let endpoint = '/api/chat';
+    if (confirmBody) {
+      endpoint = '/api/chat/confirm';
+      Object.assign(body, confirmBody);
+    } else {
       const targets = [...state.targets].filter((id) => state.providers.some((p) => p.id === id && p.status === 'online'));
       body.message = message;
       if (targets.length) body.providerIds = targets;
     }
-    const { turnId } = await api('/api/chat', { method: 'POST', body: JSON.stringify(body) });
+    const { turnId } = await api(endpoint, { method: 'POST', body: JSON.stringify(body) });
     let payload;
     for (;;) {
       await sleep(1000);
@@ -943,10 +978,11 @@ async function loadChatState() {
       appendMsg(m.role === 'user' ? 'user' : 'ai', m.role === 'user' ? esc(m.content) : `<div class="answer">${mdLite(m.content)}</div>`);
     }
     if (st.pending) {
-      appendMsg('sys', '有一个待确认的写操作（刷新前）');
+      appendMsg('sys', `有 ${st.pendingCount || 1} 个待确认的写操作（刷新前）`);
       renderConfirm({
         sql: st.pending.sql, purpose: st.pending.purpose, risk: st.pending.risk,
         token: st.pending.token, providerName: st.pending.providerName,
+        queue: st.queue || [],
         stages: [],
       });
     }

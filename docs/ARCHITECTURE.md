@@ -115,7 +115,7 @@
 }
 
 // ④ Provider → Agent：执行结果
-{ "result": { "rows": [...], "rowCount": 3, "affected": 3, "schemaVersion": "v18" } }
+{ "result": { "rows": [...], "rowCount": 3, "affected": 3, "schemaVersion": "v9f2c81e4b7a05d3c" } }
 
 // ⑤ Provider → Agent：主动事件
 { "method": "notify", "params": { "event": "schema_changed" | "conn_lost" | "mode_changed" } }
@@ -158,7 +158,9 @@ ai-agent-core/                    # 通用 Agent 运行时（与数据库解耦�
 ├─ core/
 │  ├─ agent-loop.js               # 工具调用循环（面向动态工具集）
 │  ├─ router.js                   # 复杂度路由 + 任务类型识别
-│  ├─ memory.js                   # 会话压缩与跨轮记忆
+│  ├─ memory.js                   # 会话摘要生成（非破坏性 summary 节点）与跨轮记忆
+│  ├─ session-tree.js             # append-only JSONL 会话树（分支/fork/resume/上下文消毒）
+│  ├─ session.js                  # 会话存储（从会话树派生 history、重启恢复挂起态）
 │  └─ confirm.js                  # 确认令牌签发/校验/过期
 ├─ llm/
 │  ├─ provider.js                 # demo | llamaserver（保留 Vulkan 托管）
@@ -477,4 +479,36 @@ await agent.chat('统计各部门平均薪资', { connection: myGuiApp.currentCo
 - Provider 侧守卫管领域（客户端可注入自己的规则）
 - 数据库会话管兜底（SQLite query_only / MySQL READ ONLY / PG BEGIN READ ONLY）
 
+### 写操作审批批处理与结构化工具结果（批次 3）
+
+- **多挂起队列**：同一批 `tool_calls` 中出现多个需确认写操作时，首个写入队首兼容字段
+  `session.pending`，其余已知写操作进入 `session.pendingQueue`（预签发独立令牌，不提前执行 SQL），
+  尚未执行的剩余调用记入 `session.deferredCalls`。
+- **恢复接口**：`POST /api/chat/confirm` 支持：
+  - 单条 `{ decision: 'approve'|'reject', token }`（只作用于该 token 对应项；未决策队列项继续挂起询问）
+  - 批量 `{ items: [{ token, decision }], remainingDecision?: 'approve'|'reject' }`
+  `GET /api/chat/state` 同时返回 `pending`（队首兼容）、`queue` 与 `pendingCount`。
+- **协议配对不变式**：恢复时重组最后一条 `assistant.tool_calls` 并补齐所有已处理/已拒绝调用的
+  `role:'tool'` 消息（拒绝返回 `REJECTED_BY_USER`），确保每个 `tool_call_id` 有且仅有一个紧邻回执。
+- **结构化工具错误**：工具失败与拦截统一返回
+  `{ "ok": false, "error": { "code", "message", "hint", "retryable" } }`，`trace` 与回放事件均携带 `errorCode`。
+
 **信任链随接入方数量线性扩展而非稀释。**
+
+### 批次 5：双向协议、事件规范化、子代理与只读 MCP 门面
+
+1. **双向 stdio（Provider → Host）**：Provider 子进程通过 `{ id, method, params }` 请求宿主能力；
+   宿主按白名单处理 `host.ping` / `host.listProviders` / `host.ui` / `host.confirm`（其他方法可显式 `registerHostRequestHandler`），
+   未识别方法回 `UNKNOWN_METHOD` 错误帧。`host.confirm` 挂起项保存在 `ProviderManager.reverseRequests`，
+   外部调用方通过 `GET /api/reverse-requests` 与 `POST /api/providers/:id/reverse-requests/:requestId` 回复；超时默认拒绝（fail-closed）。
+2. **Thread / Turn / Item 规范化（`core/thread-protocol.js`）**：
+   - 单一事实源 `PROTOCOL_SCHEMA`（JSON Schema）+ `validateEvent` 运行时校验；
+   - `ThreadEventNormalizer` 把 `runAgentTurn` 的 `progress` / `trace` 转成严格有序的 `thread/*`、`turn/*`、`item/*` JSON-RPC-lite 通知帧；
+   - `EventBus` 全局/按频道维护带 `seq` 的环形缓冲，SSE 写 `id: <seq>` 并支持 `Last-Event-ID` 断线补发与 `replay_gap` 缺口告警。
+3. **子代理（`core/subagent.js` + `run_subagent`）**：独立上下文（不触碰主会话 `history`/`_tree`）、
+   `wrapReadonlyFacade` 强制 `kind === 'query'` 只读执行、禁套娃（子代理工具集移除 `run_subagent`）、
+   步数上限（≤15）与超时限制，只向主会话回传精简 `{ summary, findings, toolsUsed, ... }` 摘要。
+4. **只读 MCP Server 门面（`api/mcp-server.js`）**：
+   - MCP `2024-11-05` 协议；工具仅 `list_data_sources`、`query_database`、`describe_schema`、`ask_agent`，资源为 `schema://<providerId>`；
+   - `query_database` 与 `ask_agent` 均经过 `mode:'readonly'` 管道 + `kind === 'query'` 硬校验，任何写/DDL/会话 SET/多语句注入一律拒绝并记审计；
+   - 传输双入口：stdio（`ai-agent-core/mcp-server-stdio.js`，`stdout` 严格只走 JSON-RPC 帧）与主服务 `POST /mcp`（支持 `MCP_HTTP_TOKEN` Bearer 鉴权）。

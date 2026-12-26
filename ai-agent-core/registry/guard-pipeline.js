@@ -64,6 +64,51 @@ function splitStatements(sql) {
   return stmts;
 }
 
+/**
+ * 把 SQL 中的字符串字面量、引号标识符与注释替换为等长空白（字符串保留 '' 占位），
+ * 供分类 / 风险判断 / LIMIT 检测使用，避免 `'limit'`、`'(DELETE'` 等字面量内容干扰正则。
+ */
+function stripLiteralsAndComments(sql) {
+  const src = String(sql || '');
+  const out = src.split('');
+  let i = 0;
+  const blank = (from, to, keepQuotes = false) => {
+    for (let k = from; k < to; k++) {
+      if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+    }
+    if (keepQuotes && to - from >= 2) { out[from] = "'"; out[from + 1] = "'"; }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    const n = src[i + 1] || '';
+    if (c === '-' && n === '-') { const s = i; i += 2; while (i < src.length && src[i] !== '\n') i++; blank(s, i); continue; }
+    if (c === '#') { const s = i; i++; while (i < src.length && src[i] !== '\n') i++; blank(s, i); continue; }
+    if (c === '/' && n === '*') { const s = i; i += 2; while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++; i = Math.min(src.length, i + 2); blank(s, i); continue; }
+    if (c === "'") {
+      const s = i; i++;
+      while (i < src.length) {
+        if (src[i] === "'" && src[i + 1] === "'") { i += 2; continue; }
+        if (src[i] === '\\' && src[i + 1]) { i += 2; continue; }
+        if (src[i] === "'") { i++; break; }
+        i++;
+      }
+      blank(s, i, true); continue;
+    }
+    if (c === '"' || c === '`' || c === '[') {
+      const close = c === '[' ? ']' : c;
+      const s = i; i++;
+      while (i < src.length) {
+        if (src[i] === close && src[i + 1] === close && close !== ']') { i += 2; continue; }
+        if (src[i] === close) { i++; break; }
+        i++;
+      }
+      blank(s, i); continue;
+    }
+    i++;
+  }
+  return out.join('');
+}
+
 function stripLeadingComments(stmt) {
   let s = String(stmt).replace(/^\s+/, '');
   for (;;) {
@@ -87,14 +132,15 @@ const ALWAYS_BLOCKED = new Set(['GRANT', 'REVOKE']);
 /** 单条（裸）语句分类 → { verb, kind: query|write|ddl|blocked|unknown|session, destructive } */
 function classifyOne(stmt) {
   const bare = stripLeadingComments(stmt);
+  const stripped = stripLiteralsAndComments(bare);
   const first = (bare.match(/^[A-Za-z_][A-Za-z0-9_]*/)?.[0] || '').toUpperCase();
 
   if (first === 'WITH') {
     const verbs = [];
     let depth = 0;
     let word = '';
-    for (let i = 0; i < bare.length; i++) {
-      const c = bare[i];
+    for (let i = 0; i < stripped.length; i++) {
+      const c = stripped[i];
       if (c === '(') { depth++; continue; }
       if (c === ')') { depth--; continue; }
       if (depth > 0) continue;
@@ -110,46 +156,118 @@ function classifyOne(stmt) {
   }
 
   if (first === 'PRAGMA') {
-    const isWrite = /=/.test(bare.replace(/^(\s*PRAGMA\s+\w+)/i, ''));
+    const isWrite = /=/.test(stripped.replace(/^(\s*PRAGMA\s+\w+)/i, ''));
     return { verb: 'PRAGMA', kind: isWrite ? 'write' : 'query', destructive: false };
   }
 
   if (ALWAYS_BLOCKED.has(first)) return { verb: first, kind: 'blocked', destructive: true };
 
   if (first === 'DROP') {
-    if (/\bDROP\s+(DATABASE|SCHEMA)\b/i.test(bare)) return { verb: 'DROP', kind: 'blocked', destructive: true };
+    if (/\bDROP\s+(DATABASE|SCHEMA)\b/i.test(stripped)) return { verb: 'DROP', kind: 'blocked', destructive: true };
     return { verb: 'DROP', kind: 'ddl', destructive: true };
   }
   if (first === 'TRUNCATE') return { verb: 'TRUNCATE', kind: 'ddl', destructive: true };
-  if (first === 'ALTER' && /\bDROP\s+(COLUMN|CONSTRAINT|INDEX|KEY)\b/i.test(bare)) {
+  if (first === 'ALTER' && /\bDROP\s+(COLUMN|CONSTRAINT|INDEX|KEY)\b/i.test(stripped)) {
     return { verb: 'ALTER', kind: 'ddl', destructive: true };
   }
   if (QUERY_KEYWORDS.has(first)) return { verb: first, kind: 'query', destructive: false };
   if (['SHOW', 'DESCRIBE', 'DESC', 'EXPLAIN'].includes(first)) return { verb: first, kind: 'query', destructive: false };
-  if (['USE', 'SET'].includes(first)) return { verb: first, kind: 'session', destructive: false };
+  if (first === 'USE') return { verb: 'USE', kind: 'session', destructive: false };
+  if (first === 'SET') {
+    // 仅放行纯展示/客户端环境设置；其余 SET（尤其事务读写模式、sql_mode、autocommit、
+    // foreign_key_checks、GLOBAL/PERSIST 等）一律按写操作对待：只读拒绝、读写需确认。
+    const isSafeSet = /^\s*SET\s+(NAMES\b|TIME\s+ZONE\b|CHARACTER\s+SET\b)/i.test(stripped)
+      && !/\b(GLOBAL|PERSIST)\b/i.test(stripped);
+    if (isSafeSet) return { verb: 'SET', kind: 'session', destructive: false };
+    return { verb: 'SET', kind: 'write', destructive: false };
+  }
   if (DML_KEYWORDS.has(first)) return { verb: first, kind: 'write', destructive: false };
   if (DDL_KEYWORDS.has(first)) return { verb: first, kind: 'ddl', destructive: false };
   return { verb: first || '?', kind: 'unknown', destructive: false };
 }
 
 // ---------------- 资源护栏：LIMIT 注入 ----------------
-const LIMIT_SUPPORTED = new Set(['sqlite', 'mysql', 'postgres']);
+// 方言 LIMIT 能力表（对齐 Beekeeper CLIENTS / DBeaver FEATURE_* 思路）：
+// 未列出的方言显式视为 limitSupported=false，在守卫 detail 中如实标注，不假装已注入。
+const DIALECT_LIMIT = {
+  sqlite: { style: 'limit', supported: true },
+  mysql: { style: 'limit', supported: true },
+  mariadb: { style: 'limit', supported: true },
+  postgres: { style: 'limit', supported: true },
+  postgresql: { style: 'limit', supported: true },
+  mssql: { style: 'top', supported: true },
+};
+
+function limitStyleFor(dialect) {
+  return DIALECT_LIMIT[String(dialect || '').toLowerCase()] || null;
+}
+
+/** 顶层（括号深度 0，已剥离字面量与注释）是否已有 LIMIT / TOP / FETCH FIRST|NEXT */
+function hasTopLevelLimit(strippedSql) {
+  let depth = 0;
+  const re = /[()]|\b(limit|top|fetch)\b/gi;
+  let m;
+  while ((m = re.exec(strippedSql)) !== null) {
+    const tok = m[0];
+    if (tok === '(') { depth++; continue; }
+    if (tok === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth !== 0) continue;
+    if (/^limit$/i.test(tok) || /^top$/i.test(tok)) return true;
+    if (/^fetch$/i.test(tok)) {
+      const tail = strippedSql.slice(m.index + tok.length, m.index + tok.length + 30);
+      if (/^\s+(first|next)\b/i.test(tail)) return true;
+    }
+  }
+  return false;
+}
 
 function injectLimit(sql, maxRows, dialect) {
   if (!maxRows || maxRows <= 0) return null;
-  if (!/^\s*(SELECT|WITH|TABLE|VALUES)\b/i.test(stripLeadingComments(sql))) return null;
-  if (/\blimit\b/i.test(sql) || /\btop\s*\(?\s*\d+/i.test(sql) || /\bfetch\s+(first|next)\b/i.test(sql)) return null;
-  const clean = sql.trim().replace(/;\s*$/, '');
-  if (LIMIT_SUPPORTED.has(dialect)) return `${clean}\nLIMIT ${maxRows}`;
-  if (dialect === 'mssql') return `SELECT TOP (${maxRows}) * FROM (${clean}) AS _limited`;
-  return null;
+  const cap = limitStyleFor(dialect);
+  if (!cap || !cap.supported) return null;
+  const clean = stripLeadingComments(String(sql || '')).trim().replace(/;\s*$/, '');
+  if (!/^(SELECT|WITH|TABLE|VALUES)\b/i.test(clean)) return null;
+  if (hasTopLevelLimit(stripLiteralsAndComments(clean))) return null;
+
+  if (cap.style === 'top') {
+    // MSSQL：在主查询最外层 SELECT 后插 TOP，避免包子查询导致 ORDER BY 语法失败或 WITH 失配
+    const selPos = lastTopLevelSelect(stripLiteralsAndComments(clean));
+    if (selPos < 0) return null;
+    const after = clean.slice(selPos + 6);
+    const modMatch = after.match(/^\s+(DISTINCT|ALL)\b/i);
+    if (modMatch) {
+      const insertAt = selPos + 6 + modMatch.index + modMatch[0].length;
+      return `${clean.slice(0, insertAt)} TOP (${maxRows})${clean.slice(insertAt)}`;
+    }
+    return `${clean.slice(0, selPos + 6)} TOP (${maxRows})${after}`;
+  }
+  // LIMIT 风格：PG 等方言的 SELECT ... FOR UPDATE 必须位于 LIMIT 之后
+  const lockMatch = clean.match(/\s+(FOR\s+(UPDATE|SHARE)(?:\s+(NOWAIT|SKIP\s+LOCKED))?)$/i);
+  if (lockMatch) {
+    return `${clean.slice(0, lockMatch.index)}\nLIMIT ${maxRows}${clean.slice(lockMatch.index)}`;
+  }
+  return `${clean}\nLIMIT ${maxRows}`;
+}
+
+function lastTopLevelSelect(strippedSql) {
+  let depth = 0;
+  let last = -1;
+  const re = /[()]|\bselect\b/gi;
+  let m;
+  while ((m = re.exec(strippedSql)) !== null) {
+    if (m[0] === '(') { depth++; continue; }
+    if (m[0] === ')') { depth = Math.max(0, depth - 1); continue; }
+    if (depth === 0) last = m.index;
+  }
+  return last;
 }
 
 /** 语句风险摘要（写操作确认框使用） */
 function assessRisk(sql, kind) {
-  if (/\b(DROP\s+(TABLE|INDEX|VIEW)|TRUNCATE|ALTER\s+\w+\s+DROP)\b/i.test(sql)) return 'high';
-  if (/\b(UPDATE|DELETE)\b/i.test(sql) && !/\bWHERE\b/i.test(sql)) return 'high';
-  if (/\bDROP\s+(DATABASE|SCHEMA)\b/i.test(sql)) return 'high';
+  const stripped = stripLiteralsAndComments(sql);
+  if (/\b(DROP\s+(TABLE|INDEX|VIEW)|TRUNCATE|ALTER\s+\w+\s+DROP)\b/i.test(stripped)) return 'high';
+  if (/\b(UPDATE|DELETE)\b/i.test(stripped) && !/\bWHERE\b/i.test(stripped)) return 'high';
+  if (/\bDROP\s+(DATABASE|SCHEMA)\b/i.test(stripped)) return 'high';
   if (kind === 'write' || kind === 'ddl') return 'medium';
   return 'low';
 }
@@ -220,14 +338,16 @@ class GuardPipeline {
   }
 
   async providerNode(ctx) {
-    const hooks = [
+    const hooks = [...new Set([
       ...(ctx.provider?.guardHooks || []),
       ...(this.providerHooks.get(ctx.provider?.id) || []),
-    ];
+    ])];
+    ctx.checkedHooks = ctx.checkedHooks || [];
     for (const hook of hooks) {
       let verdict;
       try {
         verdict = await hook({ sql: ctx.sql, mode: ctx.mode, providerId: ctx.provider?.id, purpose: ctx.purpose });
+        ctx.checkedHooks.push(hook);
       } catch (e) {
         return { decision: 'deny', reason: `数据源守卫异常：${e.message || e}` };
       }
@@ -242,22 +362,33 @@ class GuardPipeline {
   }
 
   resourceNode(ctx) {
-    if (ctx.kind === 'query' && ctx.maxRows > 0) {
+    const cap = limitStyleFor(ctx.provider?.dialect);
+    const limitSupported = Boolean(cap?.supported);
+    if (ctx.kind === 'query' && ctx.maxRows > 0 && limitSupported) {
       const limited = injectLimit(ctx.sql, ctx.maxRows, ctx.provider?.dialect);
       if (limited) {
         ctx.limitInjected = true;
         ctx.effectiveSql = limited;
       }
     }
-    return { decision: 'allow', detail: ctx.limitInjected ? { limitInjected: true, maxRows: ctx.maxRows } : undefined };
+    return {
+      decision: 'allow',
+      detail: {
+        limitSupported,
+        limitInjected: Boolean(ctx.limitInjected),
+        maxRows: ctx.maxRows,
+      },
+    };
   }
 
   tokenNode(ctx) {
+    // token 节点位于 resource 之后，必须校验最终下发执行的 effectiveSql（验的字节 == 发的字节）。
     if (ctx.kind === 'query' || ctx.kind === 'session' || !ctx.confirmWrites) return { decision: 'allow' };
     if (!ctx.confirmToken) {
       return { decision: 'confirm', reason: '写操作需要确认令牌', detail: { tokenMissing: true } };
     }
-    const verdict = confirm.verify(ctx.confirmToken, { providerId: ctx.provider?.id, sql: ctx.sql });
+    const targetSql = ctx.effectiveSql || ctx.sql;
+    const verdict = confirm.verify(ctx.confirmToken, { providerId: ctx.provider?.id, sql: targetSql });
     if (!verdict.ok) return { decision: 'deny', reason: verdict.reason || '确认令牌无效' };
     return { decision: 'allow', reason: '确认令牌有效' };
   }
@@ -302,7 +433,9 @@ class GuardPipeline {
       });
       if (status === 'deny') { decision = 'deny'; reason = verdict.reason || '被守卫拦截'; break; }
       if (status === 'confirm') { decision = 'confirm'; reason = verdict.reason || '需要确认'; }
-      // confirm 不中断后续节点（令牌节点负责判断是否已持有有效令牌）
+      // token 节点在 confirm 之后执行：若已持有并验证通过有效确认令牌，覆盖此前的 confirm 决策，
+      // 保证 needsConfirm === true 只表示「尚未拿到有效令牌」。
+      if (node.name === 'token' && status === 'allow' && ctx.confirmToken) { decision = 'allow'; reason = verdict.reason || ''; }
     }
 
     const allowed = decision !== 'deny';
@@ -319,6 +452,8 @@ class GuardPipeline {
       reason,
       stages,
       statements: ctx.statements,
+      // 已在管道内执行过的钩子函数引用；Provider.execute 据此跳过重复执行。
+      checkedHooks: ctx.checkedHooks || [],
     };
   }
 
@@ -334,7 +469,10 @@ module.exports = {
   pipeline,
   splitStatements,
   stripLeadingComments,
+  stripLiteralsAndComments,
   classifyOne,
+  DIALECT_LIMIT,
+  limitStyleFor,
   injectLimit,
   assessRisk,
   // 兼容旧入口

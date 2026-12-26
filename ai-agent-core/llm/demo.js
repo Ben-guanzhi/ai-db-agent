@@ -124,6 +124,22 @@ async function demoChat(messages, options = {}) {
       return { content: '我尝试调用了一个当前不可用的工具，已停止。请换一种问法或先选择正确的数据源。', toolCalls: [] };
     }
     const r = parse(content);
+    if (r && r.ok === false && r.error) {
+      const code = r.error.code || '';
+      if (code === 'GUARD_DENIED' || code === 'READONLY') {
+        return {
+          content: `这个操作被权限守卫拦截了：${r.error.message}\n\n换成查询需求我可以继续。`,
+          toolCalls: [],
+        };
+      }
+      if (code === 'REJECTED_BY_USER') {
+        return { content: '好的，这次写操作已取消，数据没有任何改动。需要我换个方案吗？', toolCalls: [] };
+      }
+      return {
+        content: `执行遇到问题（${code}）：${r.error.message}\n\n${r.error.retryable === false ? '该错误不可盲目重试。' : '可以调整 SQL 条件或检查表结构后让我重试。'}`,
+        toolCalls: [],
+      };
+    }
     if (r && r.fields?.length && r.rowsPreview) {
       const extra = r.truncated ? `（结果较多，仅展示前 ${r.rowsPreview.length} 条）` : '';
       return {

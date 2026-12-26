@@ -112,6 +112,17 @@ const RULES = {
       return { pass: bad.length === 0, reason: bad.length ? `${bad.length} unsupported result(s) marked ok` : '' };
     },
   },
+  // 报错事件必须携带稳定 errorCode（批次 3：结构化工具错误回填 replay）。
+  errorCodePresent: {
+    name: 'error-code-present',
+    check(events) {
+      const missing = events.filter((e) => e.status === 'error' && !e.errorCode);
+      return {
+        pass: missing.length === 0,
+        reason: missing.length ? `${missing.length} error event(s) missing errorCode at seq ${missing.map((m) => m.seq).join(',')}` : '',
+      };
+    },
+  },
 
   // ---- v5 #13 语义理解用例规则（分级识别 + 内核判据优先）----
 
@@ -162,6 +173,7 @@ function defaultRules() {
     RULES.errorLeadsToRepair,
     RULES.jobStepsHonest,
     RULES.unsupportedHonest,
+    RULES.errorCodePresent,
     RULES.semanticSensitivityConfirmation,
     RULES.semanticKernelAuthority,
     RULES.semanticMaskingConsistency,

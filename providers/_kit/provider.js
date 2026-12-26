@@ -11,8 +11,25 @@
  *
  * 守卫钩子（guardHooks）让客户端注入自己的领域规则，Agent 侧守卫管语义，
  * Provider 侧守卫管领域 —— 这是纵深防御的第四层。
+ *
+ * 去重契约：GuardPipeline.providerNode 执行过的钩子函数引用会经
+ * params.checkedHooks 传回，execute() 只补跑尚未执行过的钩子（例如直接调用
+ * provider.execute 未先过 pipeline 的场景），保证同一钩子每轮执行恰好一次。
  */
+const crypto = require('node:crypto');
+
 const PROTOCOL_VERSION = '2.0';
+
+/** 递归排序对象键（数组保序），保证同一份表结构序列化字节稳定。 */
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value).sort().map((k) => [k, canonicalize(value[k])]),
+    );
+  }
+  return value;
+}
 
 class ProviderError extends Error {
   constructor(code, message, extra = {}) {
@@ -22,13 +39,21 @@ class ProviderError extends Error {
   }
 }
 
-function withTimeout(promise, ms, label = '操作') {
+/**
+ * 带超时与取消信号的包装：
+ * 超时不仅 reject TIMEOUT，还触发 AbortController.abort() 通知底层驱动真正取消在跑的 SQL；
+ * 若底层抛的是因取消引起的通用驱动错误，统一转为 code=TIMEOUT 且 cancelled=true，供模型与重放区分。
+ */
+function withTimeout(promise, ms, label = '操作', { onTimeout } = {}) {
   if (!ms || ms <= 0) return promise;
   let timer;
   return Promise.race([
     promise,
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new ProviderError('TIMEOUT', `${label}超时（${ms}ms）`)), ms);
+      timer = setTimeout(() => {
+        try { onTimeout?.(); } catch { /* 取消尽力而为 */ }
+        reject(new ProviderError('TIMEOUT', `${label}超时（${ms}ms）`, { cancelled: true }));
+      }, ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -65,7 +90,7 @@ class BaseProvider {
     this.listeners = new Set();
     this.stats = { executions: 0, writes: 0, errors: 0, lastError: null, lastUsedAt: null };
     this.schemaCache = null;
-    this.schemaVersion = 0;
+    this.schemaHash = null;
   }
 
   // ---------- 能力协商 ----------
@@ -74,6 +99,7 @@ class BaseProvider {
       schema: true,
       execute: true,
       explain: typeof this.driver.explain === 'function',
+      cancel: Boolean(this.driver.cancellable ?? this.driver.supportsCancel),
       transaction: false,
       modes: [this.mode],
       maxRows: this.maxRows,
@@ -186,41 +212,50 @@ class BaseProvider {
   }
 
   currentVersion() {
-    return `v${this.schemaVersion}`;
+    // 内容哈希版本（对规范排序后的 tables 计算 SHA-256）：进程重启不会归零撞车，
+    // 内容未变即返回相同 version，客户端可据此安全使用 304 语义。
+    // 缓存已失效、尚未重读时返回 null，不拿旧版本冒充当前结构版本。
+    return this.schemaHash;
   }
 
   async refreshSchema() {
     const started = Date.now();
     try {
       const schema = await withTimeout(this.driver.getSchema(this.connection), this.timeoutMs, '读取表结构');
+      if (!schema || !Array.isArray(schema.tables) || schema.tables.some((t) => !t || typeof t.name !== 'string' || !t.name)) {
+        throw new Error('驱动返回的 schema.tables 缺失、非数组或含无效表项');
+      }
       this.schemaCache = {
-        tables: (schema.tables || []).map((t) => ({
+        tables: schema.tables.map((t) => ({
           name: t.name,
           type: t.type || 'table',
-          columns: t.columns || [],
+          columns: Array.isArray(t.columns) ? t.columns : [],
           rowCount: t.rowCount ?? null,
           approxRows: t.approxRows ?? null,
           ddl: t.ddl || undefined,
           foreignKeys: Array.isArray(t.foreignKeys) && t.foreignKeys.length ? t.foreignKeys : undefined,
         })),
-        views: schema.views || [],
+        views: Array.isArray(schema.views) ? schema.views : schema.tables.filter((t) => t.type === 'view').map((t) => t.name),
         cachedAt: new Date().toISOString(),
       };
+      this.schemaHash = `v${crypto.createHash('sha256').update(JSON.stringify(canonicalize(this.schemaCache.tables))).digest('hex').slice(0, 16)}`;
       this.stats.lastError = null;
       return { ...this.schemaCache, version: this.currentVersion(), tookMs: Date.now() - started };
     } catch (e) {
       this.stats.errors++;
       this.stats.lastError = String(e.message || e);
       this.notify('conn_lost', { error: this.stats.lastError });
+      if (e instanceof ProviderError) throw e;
       throw new ProviderError('SCHEMA_FAILED', `读取表结构失败：${e.message || e}`);
     }
   }
 
   invalidateSchema(reason = 'write') {
-    this.schemaVersion++;
+    const previousVersion = this.schemaHash;
     this.schemaCache = null;
-    this.notify('schema_changed', { version: this.currentVersion(), reason });
-    return this.currentVersion();
+    this.schemaHash = null;
+    this.notify('schema_changed', { previousVersion, reason });
+    return null;
   }
 
   // ---------- 执行 ----------
@@ -228,15 +263,17 @@ class BaseProvider {
     const sql = String(params.sql || '').trim();
     if (!sql) throw new ProviderError('EMPTY_SQL', 'SQL 为空');
 
-    // 领域守卫：Provider 自己的规则优先（客户端可注入）
+    // 领域守卫：跳过 GuardPipeline 已经跑过的同一函数引用，补跑其余钩子。
+    const alreadyChecked = new Set(Array.isArray(params.checkedHooks) ? params.checkedHooks : []);
     for (const hook of this.guardHooks) {
+      if (alreadyChecked.has(hook)) continue;
       let verdict;
       try {
-        verdict = await hook({ sql, mode: this.mode, providerId: this.id, purpose: params.purpose || '' });
+        verdict = await hook({ sql, mode: params.mode || this.mode, providerId: this.id, purpose: params.purpose || '' });
       } catch (e) {
         throw new ProviderError('GUARD_ERROR', `Provider 守卫异常：${e.message || e}`);
       }
-      if (verdict && verdict.decision === 'deny') {
+      if (verdict && (verdict.decision === 'deny' || verdict.decision === 'confirm')) {
         throw new ProviderError('GUARD_DENIED', verdict.reason || '被数据源侧守卫拦截', { stage: 'provider' });
       }
     }
@@ -258,11 +295,13 @@ class BaseProvider {
     const started = Date.now();
     this.stats.executions++;
     try {
-      const result = await withTimeout(this.driver.execute(this.connection, sql, readOnly), this.timeoutMs, 'SQL 执行');
-      const rows = Array.isArray(result.rows) ? result.rows : [];
+      const ac = new AbortController();
+      const execPromise = this.driver.execute(this.connection, sql, readOnly, { signal: ac.signal, timeoutMs: this.timeoutMs });
+      const result = await withTimeout(execPromise, this.timeoutMs, 'SQL 执行', { onTimeout: () => ac.abort() });
+      const rows = Array.isArray(result?.rows) ? result.rows : [];
       const truncated = rows.length > this.maxRows;
       const limited = truncated ? rows.slice(0, this.maxRows) : rows;
-      const fields = result.fields || (limited.length ? Object.keys(limited[0]) : []);
+      const fields = result?.fields || (limited.length ? Object.keys(limited[0]) : []);
       this.stats.lastUsedAt = new Date().toISOString();
       this.stats.lastError = null;
       if (!isQuery) {
@@ -271,9 +310,9 @@ class BaseProvider {
       }
       return {
         rows: limited,
-        rowCount: result.rowCount ?? limited.length,
+        rowCount: result?.rowCount ?? limited.length,
         fields,
-        changes: result.changes ?? (isQuery ? undefined : result.rowCount),
+        changes: result?.changes ?? (isQuery ? undefined : result?.rowCount),
         truncated,
         maxRows: this.maxRows,
         kind: params.kind || (isQuery ? 'query' : 'write'),
@@ -297,7 +336,11 @@ class BaseProvider {
     else if (this.dialect === 'postgres') statement = `EXPLAIN ${text}`;
     else if (this.dialect === 'mssql') statement = `SET SHOWPLAN_ALL ON; ${text}`;
     try {
-      const r = await withTimeout(this.driver.execute(this.connection, statement, true), this.timeoutMs, 'EXPLAIN');
+      const ac = new AbortController();
+      const r = await withTimeout(
+        this.driver.execute(this.connection, statement, true, { signal: ac.signal, timeoutMs: this.timeoutMs }),
+        this.timeoutMs, 'EXPLAIN', { onTimeout: () => ac.abort() },
+      );
       return { plan: r.rows || [], dialect: this.dialect, tookMs: 0 };
     } catch (e) {
       throw new ProviderError('EXPLAIN_FAILED', String(e.message || e));

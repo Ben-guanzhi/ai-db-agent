@@ -34,6 +34,86 @@ class ProviderManager {
   constructor() {
     this.runtime = new Map();
     this.listeners = new Set();
+    this.hostRequestHandlers = new Map(); // providerId -> async (method, params, entry) => result
+    this.onHostConfirm = null; // 可选宿主确认钩子：async ({providerId, requestId, ...params}) => { decision, ... }
+    this.reverseRequests = new Map(); // `${providerId}:${requestId}` -> pending reverse request
+  }
+
+  /** 注册某数据源允许处理的双向请求方法（显式白名单；不在白名单的方法一律回 UNKNOWN_METHOD） */
+  registerHostRequestHandler(providerId, handlerFn) {
+    if (typeof handlerFn !== 'function') throw new Error('hostRequestHandler 必须是函数');
+    this.hostRequestHandlers.set(providerId, handlerFn);
+  }
+
+  /**
+   * 处理 Provider 子进程发来的反向请求（Provider → Host）。
+   * 默认内建支持（无需注册 handler 也可用）：
+   *   - host.ping：{ method, params, providerId } → { pong: true, ts }
+   *   - host.listProviders：返回本宿主已挂载的数据源摘要（id/name/dialect/mode/status，不含凭据）
+   *   - host.confirm：挂起等待 UI/调用方经 replyReverseRequest 回复（支持超时与 onHostConfirm 自动决策钩子）
+   *   - host.ui：把 UI 消息（toast/notification）通过事件总线广播并立即回 { delivered: true }
+   * 其余方法先查该 provider 注册的 hostRequestHandler；未注册回 { code: 'UNKNOWN_METHOD' } 错误帧。
+   */
+  async handleReverseRequest(providerId, method, params = {}) {
+    if (method === 'host.ping') {
+      return { pong: true, ts: Date.now(), providerId };
+    }
+    if (method === 'host.listProviders') {
+      return {
+        providers: this.list().map((p) => ({ id: p.id, name: p.name, dialect: p.dialect, mode: p.mode, status: p.status })),
+      };
+    }
+    if (method === 'host.ui') {
+      const payload = { type: 'provider_ui', providerId, title: String(params.title || ''), message: String(params.message || '').slice(0, 2000), level: params.level || 'info' };
+      this.emit({ event: 'provider_ui', ...payload });
+      return { delivered: true };
+    }
+    if (method === 'host.confirm') {
+      const requestId = `hr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const timeoutMs = Math.max(100, Math.min(Number(params.timeoutMs) || 60000, 300000));
+      if (typeof this.onHostConfirm === 'function') {
+        try {
+          const decision = await this.onHostConfirm({ requestId, providerId, ...params });
+          if (decision && typeof decision === 'object') return { approved: Boolean(decision.approved ?? decision.decision === 'approve'), ...decision };
+          return { approved: Boolean(decision) };
+        } catch (e) {
+          return { approved: false, reason: String(e.message || e) };
+        }
+      }
+      return new Promise((resolve) => {
+        const entry = { requestId, providerId, kind: 'confirm', params, at: new Date().toISOString(), status: 'pending' };
+        const timer = setTimeout(() => {
+          this.reverseRequests.delete(`${providerId}:${requestId}`);
+          this.emit({ event: 'host_request_timeout', providerId, requestId });
+          resolve({ approved: false, reason: '反向确认请求超时，已按安全默认拒绝', timeout: true });
+        }, timeoutMs);
+        this.reverseRequests.set(`${providerId}:${requestId}`, { entry, timer, resolve });
+        this.emit({ event: 'host_request', kind: 'confirm', providerId, requestId, title: params.title || '', message: params.message || '', risk: params.risk || 'medium' });
+      });
+    }
+    const fn = this.hostRequestHandlers.get(providerId);
+    if (fn) return fn(method, params);
+    const err = new Error(`Host 未处理该数据源请求: ${method}`);
+    err.code = 'UNKNOWN_METHOD';
+    throw err;
+  }
+
+  /** 外部（HTTP / 前端 / 测试）回复挂起的 host.confirm 反向请求 */
+  replyReverseRequest(providerId, requestId, { approved = false, reason = '' } = {}) {
+    const key = `${providerId}:${requestId}`;
+    const pending = this.reverseRequests.get(key);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    this.reverseRequests.delete(key);
+    pending.entry.status = approved ? 'approved' : 'rejected';
+    pending.resolve({ approved: Boolean(approved), reason: String(reason || '') });
+    return true;
+  }
+
+  listReverseRequests(providerId = null) {
+    return [...this.reverseRequests.values()]
+      .map((v) => v.entry)
+      .filter((e) => !providerId || e.providerId === providerId);
   }
 
   onEvent(fn) {
@@ -96,6 +176,7 @@ class ProviderManager {
         entry.provider = provider;
         entry.binding = binding;
         entry.hello = provider.hello();
+        assertSupportedProtocol(entry.hello);
         entry.status = 'online';
       } else if (def.kind === 'stdio') {
         const binding = stdio.connect({
@@ -104,9 +185,13 @@ class ProviderManager {
           cwd: def.config.cwd,
           env: def.config.env,
           timeoutMs: options.timeoutMs,
+          shell: def.config.shell === true, // 默认 false，防命令注入；仅显式开启才走 shell
+          onNotify: (evt) => this.handleProviderEvent(entry, def, evt),
+          onRequest: (method, params) => this.handleReverseRequest(def.id, method, params),
         });
         entry.binding = binding;
         entry.hello = await binding.request('provider.hello', {});
+        assertSupportedProtocol(entry.hello);
         entry.status = 'online';
       } else if (def.kind === 'http') {
         const binding = httpTransport.connect({
@@ -116,6 +201,7 @@ class ProviderManager {
         });
         entry.binding = binding;
         entry.hello = await binding.request('provider.hello', {});
+        assertSupportedProtocol(entry.hello);
         entry.status = 'online';
       } else if (def.kind === 'mcp') {
         const mcp = await mcpAdapter.connect({
@@ -143,6 +229,7 @@ class ProviderManager {
         };
         entry.hello = await mcp.hello();
         entry.mcp = mcp;
+        assertSupportedProtocol(entry.hello);
         entry.status = 'online';
       } else {
         throw new Error(`未知的数据源接入方式: ${def.kind}`);
@@ -150,6 +237,8 @@ class ProviderManager {
     } catch (e) {
       entry.status = 'error';
       entry.error = String(e.message || e);
+      try { await entry.binding?.close?.(); } catch { /* 握手失败时尽力回收子进程/连接 */ }
+      entry.binding = null;
     }
 
     entry.facade = this.buildFacade(def, entry, options);
@@ -173,12 +262,27 @@ class ProviderManager {
     return entry;
   }
 
+  /** 远端主动通知 / 子进程退出事件统一入口：驱动缓存失效、状态迁移与宿主 SSE 广播。 */
+  handleProviderEvent(entry, def, evt = {}) {
+    const event = evt.event || evt.type || 'provider_event';
+    if (event === 'schema_changed' || event === 'conn_lost') {
+      // 本地缓存（如有）失效；facade 远端缓存失效交由下次 schema 读取重拉
+      entry.schemaCache = null;
+    }
+    if (evt.providerExit || (event === 'conn_lost' && evt.code !== undefined && entry.status === 'online')) {
+      entry.status = 'offline';
+      entry.error = evt.error ? `Provider 进程断开：${evt.error}` : 'Provider 子进程已退出';
+      this.emit({ event: 'conn_lost', providerId: def.id, providerName: def.name, error: entry.error });
+      return;
+    }
+    this.emit({ ...evt, event, providerId: def.id, providerName: def.name });
+  }
+
   buildFacade(def, entry, options) {
     const hello = entry.hello || {};
     const capabilities = { ...DEFAULT_CAPS, ...(hello.capabilities || {}), maxRows: options.maxRows, timeoutMs: options.timeoutMs };
     const dialect = hello.dialect || def.dialect || def.type || 'unknown';
-    const binding = entry.binding;
-    const online = entry.status === 'online';
+    const isOnline = () => entry.status === 'online' && Boolean(entry.binding);
 
     return {
       id: def.id,
@@ -187,18 +291,23 @@ class ProviderManager {
       mode: def.mode,
       kind: def.kind,
       transport: def.transport || def.kind,
-      status: online ? 'online' : 'offline',
-      error: entry.error,
+      get status() { return isOnline() ? 'online' : 'offline'; },
+      get error() { return entry.error; },
       capabilities,
       guardHooks: entry.provider?.guardHooks || [],
       tools: () => hello.tools || entry.provider?.toolDefs() || [],
       schema: async (opts = {}) => {
-        if (!binding) throw new Error(entry.error || '数据源未连接');
-        if (entry.provider) return entry.provider.schema(opts);
-        return binding.request('db.schema', opts);
+        const binding = entry.binding;
+        if (!isOnline() || !binding) throw new Error(entry.error || '数据源未连接');
+        const res = entry.provider ? await entry.provider.schema(opts) : await binding.request('db.schema', opts);
+        if (!res || (!res.notModified && !Array.isArray(res.tables))) {
+          throw new Error(`Provider 返回的 schema 缺少有效的 tables 数组（${def.id}）`);
+        }
+        return res;
       },
       execute: async (params) => {
-        if (!binding) throw new Error(entry.error || '数据源未连接');
+        const binding = entry.binding;
+        if (!isOnline() || !binding) throw new Error(entry.error || '数据源未连接');
         const started = Date.now();
         const auditBase = {
           actor: params.actor || 'agent',
@@ -209,9 +318,18 @@ class ProviderManager {
           started,
         };
         try {
-          const result = entry.provider
-            ? await entry.provider.execute(params)
-            : await binding.request('db.execute', params);
+          let result;
+          if (entry.provider) {
+            result = await entry.provider.execute(params);
+          } else {
+            // checkedHooks 是本地函数引用，不发给远端进程
+            const { checkedHooks: _localOnly, ...wireParams } = params;
+            result = await binding.request('db.execute', wireParams);
+            // 不信任远端自报 maxRows（Envoy 原则：注解不等于对端已执行），宿主侧二次截断保护内存与上下文
+            if (result && Array.isArray(result.rows) && result.rows.length > options.maxRows) {
+              result = { ...result, rows: result.rows.slice(0, options.maxRows), rowCount: result.rowCount ?? result.rows.length, truncated: true, maxRows: options.maxRows };
+            }
+          }
           audit.recordExecution({ ...auditBase, result });
           return result;
         } catch (e) {
@@ -220,13 +338,15 @@ class ProviderManager {
         }
       },
       explain: async (sql) => {
-        if (!binding) throw new Error(entry.error || '数据源未连接');
+        const binding = entry.binding;
+        if (!isOnline() || !binding) throw new Error(entry.error || '数据源未连接');
         if (entry.provider) return entry.provider.explain({ sql });
         return binding.request('db.explain', { sql });
       },
       test: async () => {
         if (entry.provider) return entry.provider.test();
-        if (!binding) return { ok: false, error: entry.error || '数据源未连接' };
+        const binding = entry.binding;
+        if (!isOnline() || !binding) return { ok: false, error: entry.error || '数据源未连接' };
         try { return await binding.request('db.test', {}); } catch (e) { return { ok: false, error: String(e.message || e) }; }
       },
       invalidate: () => entry.provider?.invalidateSchema('api'),
@@ -400,6 +520,18 @@ function entryResult(entry) {
   return { ok: true, info: { dialect: entry.facade?.dialect, tools: entry.facade?.tools?.().length || 0 } };
 }
 
+/** 严格版本握手：只接受 Provider Protocol 2.x（如 "2.0"），主版本不符或缺失一律拒绝挂载。 */
+function assertSupportedProtocol(hello) {
+  const raw = hello?.protocol;
+  const m = typeof raw === 'string' ? raw.match(/^(\d+)\.(\d+)$/) : null;
+  if (!m || Number(m[1]) !== 2) {
+    const err = new Error(`Provider 协议版本不兼容：期望 2.x（收到 ${raw === undefined ? '缺失' : JSON.stringify(raw)}）`);
+    err.code = 'PROTOCOL_VERSION_MISMATCH';
+    throw err;
+  }
+  return true;
+}
+
 const manager = new ProviderManager();
 
-module.exports = { ProviderManager, manager };
+module.exports = { ProviderManager, manager, assertSupportedProtocol };

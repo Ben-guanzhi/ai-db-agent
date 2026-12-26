@@ -42,6 +42,7 @@ async function testConnection(cfg) {
 }
 
 async function execute(cfg, sql, readOnly) {
+  // node:sqlite 是主线程同步 API，执行期间无法被异步信号抢占，如实声明 cancellable=false。
   const db = open(cfg, readOnly);
   try {
     if (readOnly) db.exec('PRAGMA query_only = ON');
@@ -96,4 +97,5 @@ function create({ id, name, connection, mode, options = {}, guard = {}, confirm 
   return provider;
 }
 
-module.exports = { type: 'sqlite', dialect, label, fields, create, driver: { testConnection, execute, getSchema } };
+const driver = { testConnection, execute, getSchema, cancellable: false };
+module.exports = { type: 'sqlite', dialect, label, fields, create, driver };

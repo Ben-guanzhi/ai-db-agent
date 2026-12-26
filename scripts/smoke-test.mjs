@@ -104,7 +104,7 @@ ok('握手返回能力与工具清单');
 
 const schema1 = (await roProvider.handle({ method: 'db.schema', params: {} })).result;
 assert.ok(schema1.tables.some((t) => t.name === 'employees'));
-assert.match(schema1.version, /^v\d+$/);
+assert.match(schema1.version, /^v[0-9a-f]{16}$/);
 const schema304 = (await roProvider.handle({ method: 'db.schema', params: { since: schema1.version } })).result;
 assert.equal(schema304.notModified, true);
 ok('schema 带版本，since 命中返回 304 语义');

@@ -17,6 +17,26 @@ const BUILTIN_TOOLS = [
     when_to_use: '用户询问有哪些数据库可用，或任务需要跨数据源协作时。',
     kind: 'meta',
   },
+  {
+    name: 'run_subagent',
+    description:
+      '启动一个独立上下文的只读子代理去执行复杂的跨库/多表探索子任务（例如对比多库数据、排查复杂表关联）。子代理拥有独立对话上下文与强制只读权限，不会污染当前会话记忆，也不会执行任何写操作；只返回最终摘要与关键发现。简单单表查询请直接用 run_sql。',
+    parameters: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: '交给子代理的明确分析子任务描述与期望输出' },
+        providerIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '子代理可访问的数据源 id 列表；留空表示全部已连接数据源',
+        },
+        maxSteps: { type: 'number', description: '子代理最大工具调用轮数（默认 8，上限 15）' },
+      },
+      required: ['task'],
+    },
+    when_to_use: '复杂跨库对比或大量探索性子任务，且不希望子任务中间步骤占用主对话上下文时。',
+    kind: 'subagent',
+  },
 ];
 
 const TOOL_NAME_MAX = 64; // function name 长度上限（OpenAI 兼容接口约定 64）
@@ -114,7 +134,7 @@ class ToolRegistry {
    * @param {Array} facades
    * @returns {{ tools: Array, handlers: Map, flat: Array }}
    */
-  buildFor(facades = []) {
+  buildFor(facades = [], opts = {}) {
     const tools = [];
     const handlers = new Map();
     const flat = [];
@@ -159,7 +179,9 @@ class ToolRegistry {
       }
     }
 
+    const excluded = new Set(opts.excludeBuiltinNames || []);
     for (const def of this.builtins) {
+      if (excluded.has(def.name)) continue;
       tools.push({
         type: 'function',
         function: { name: def.name, description: def.description, parameters: def.parameters },

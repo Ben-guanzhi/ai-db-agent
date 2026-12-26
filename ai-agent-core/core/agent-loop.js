@@ -27,6 +27,17 @@ const { createTrace } = require('../infra/trace');
 // v5 #13：semantic profile 消费（可选注入）+ 内核风险直连（不破坏既有输出）。
 const { enrichSchema } = require('./semantic-profile');
 const { assessWithSemantics } = require('./kernel-risk');
+const { formatToolError, extractCodeFromError, traceToReplayEvents } = require('./tool-error');
+const { messageToNodeSpec } = require('./session-tree');
+
+/** 非破坏性追加消息到会话树（只追加增量节点；不删除任何已落盘历史） */
+function treeAppendMessage(session, msg) {
+  const tree = session?._tree;
+  if (!tree) return null;
+  const spec = messageToNodeSpec(msg);
+  if (!spec) return null;
+  return tree.append(spec.type, spec.payload);
+}
 
 const MAX_REPAIRS = 2;
 
@@ -149,8 +160,27 @@ function setPhase(progress, phase, text = '') {
 }
 
 function pushTrace(trace, progress, entry) {
-  trace.push({ at: new Date().toISOString(), ...entry });
-  if (progress && Array.isArray(progress.trace)) progress.trace.push({ at: new Date().toISOString(), ...entry });
+  const enriched = { ...entry };
+  // 激活 replay.js 的 errorCode：所有 error / blocked 轨迹统一带稳定错误码
+  if (enriched.errorCode === undefined) {
+    if (enriched.type === 'error') enriched.errorCode = 'TOOL_ERROR';
+    else if (enriched.type === 'blocked') enriched.errorCode = 'GUARD_DENIED';
+  }
+  trace.push({ at: new Date().toISOString(), ...enriched });
+  if (progress && Array.isArray(progress.trace)) progress.trace.push({ at: new Date().toISOString(), ...enriched });
+}
+
+function summarizeForLlmError(e, { dialect = '', extraHint = '' } = {}) {
+  const code = extractCodeFromError(e, 'EXECUTE_FAILED');
+  return {
+    code,
+    content: formatToolError({
+      code,
+      message: String(e?.message || e),
+      extraHint,
+      dialect,
+    }),
+  };
 }
 
 function repairHint({ error, dialect, mode, retries, toolName, args }) {
@@ -191,6 +221,7 @@ async function runAgentTurn({
   onToken = null,
   semanticProfile = null,
   kernelRisk = null,
+  llmOverride = null,
 }) {
   const cfg = configStore.load();
   const security = cfg.security;
@@ -208,7 +239,7 @@ async function runAgentTurn({
   }
 
   const routeInfo = router.route(question || session.pending?.question || '', cfg.llm);
-  const llmCfg = { ...cfg.llm, modelFile: routeInfo.modelFile, temperature: routeInfo.temperature };
+  const llmCfg = { ...cfg.llm, modelFile: llmOverride?.modelFile || routeInfo.modelFile, temperature: routeInfo.temperature };
   const tierDetail = routeInfo.promptTemplate
     ? `｜协议 ${routeInfo.promptTemplate}｜温度 ${routeInfo.temperature}｜预算 ${routeInfo.maxSteps} 步`
     : '';
@@ -218,8 +249,9 @@ async function runAgentTurn({
     payload: `复杂度 ${routeInfo.route}（置信度 ${routeInfo.confidence}）${tierDetail}`,
   });
 
-  // ---------- 1. 动态工具集 ----------
-  const { tools, handlers, flat } = registry.buildFor(providers);
+  // ---------- 1. 动态工具集（子代理禁用 run_subagent 防止递归套娃） ----------
+  const isSubagentTurn = Boolean(llmOverride?.isSubagent);
+  const { tools, handlers, flat } = registry.buildFor(providers, isSubagentTurn ? { excludeBuiltinNames: ['run_subagent'] } : {});
   const toolNames = new Set(tools.map((t) => t.function.name));
   pushTrace(trace, progress, {
     type: 'tools',
@@ -264,91 +296,37 @@ async function runAgentTurn({
   const toolsBlock = prompts.toolsDoc(flat);
   const schemaBlock = `【可用数据源与表结构】\n${JSON.stringify(schemas)}\n说明：relations 为 "本表列 → 被引用表.列"，是唯一可信的连接依据；未列出的列之间没有外键关系，不要凭列名臆测 JOIN。`;
 
+  const tree = session._tree || null;
+  const treeHistory = !resume && tree ? tree.contextMessages().messages : session.history;
   const messages = resume
-    ? [...(session.pending?.messages || [])]
+    ? JSON.parse(JSON.stringify(session.pending?.messages || []))
     : [
       { role: 'system', content: systemMain },
       { role: 'system', content: toolsBlock },
       { role: 'system', content: schemaBlock },
-      ...session.history,
+      ...treeHistory,
       ...(question ? [{ role: 'user', content: question }] : []),
     ];
+  // 记录本轮已落盘到会话树的 tool_call_id / 非 tool 消息引用（树只存 user/assistant/tool，不存临时 system 消息）
+  const recordedToolIds = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+  if (tree) {
+    if (!resume && question) {
+      tree.append('user', { content: question, providerIds: providers.map((p) => p.id) });
+    }
+    // 持久化当前轮 providerIds 供重启后恢复会话数据源范围
+    if (!resume) {
+      session.providerIds = providers.map((p) => p.id);
+    }
+  }
   span.mark('prompt', `${messages.length} 条消息`);
 
-  // ---------- 4. 恢复待确认操作 ----------
-  if (resume) {
-    const pending = session.pending;
-    if (!pending) {
-      return { status: 'error', answer: '没有待确认的操作（可能已过期）。', trace, history: session.history };
-    }
-    const facade = providers.find((p) => p.id === pending.providerId) || providers[0];
-    if (resume.decision === 'approve') {
-      try {
-        const verdict = await pipeline.run({
-          sql: pending.sql,
-          provider: facade,
-          mode: facade.mode,
-          purpose: pending.purpose,
-          confirmWrites: security.confirmWrites,
-          confirmToken: resume.token || pending.token,
-          maxRows: security.maxRows,
-        });
-        if (!verdict.allowed) {
-          pushTrace(trace, progress, { type: 'blocked', title: '守卫再次拦截', payload: verdict.reason });
-          messages.push({
-            role: 'tool',
-            tool_call_id: pending.toolCallId,
-            name: pending.toolName,
-            content: `[守卫拦截] ${verdict.reason}。不要重试同一操作。`,
-          });
-        } else {
-          pushTrace(trace, progress, { type: 'sql', title: '用户已确认，执行写操作', sql: pending.sql, provider: facade.name });
-          setPhase(progress, 'run_sql', '执行已确认的写操作…');
-          const result = await execute(facade, {
-            sql: verdict.effectiveSql,
-            purpose: pending.purpose,
-            kind: verdict.kind,
-            mode: facade.mode,
-            confirmToken: resume.token || pending.token,
-            actor: 'user-approved',
-          });
-          const summary = summarizeResult(result);
-          pushTrace(trace, progress, { type: 'result', title: '写操作完成', payload: `${summary.changes ?? summary.rowCount} 行受影响` });
-          messages.push({
-            role: 'tool',
-            tool_call_id: pending.toolCallId,
-            name: pending.toolName,
-            content: JSON.stringify(summary),
-          });
-          messages.push({
-            role: 'user',
-            content: `[系统] 用户已批准并成功执行了写操作，影响 ${summary.changes ?? summary.rowCount} 行。请简要告知用户结果，并建议一条验证查询。`,
-          });
-        }
-      } catch (e) {
-        pushTrace(trace, progress, { type: 'error', title: '写操作执行失败', payload: String(e.message || e) });
-        messages.push({
-          role: 'tool',
-          tool_call_id: pending.toolCallId,
-          name: pending.toolName,
-          content: `[SQL 错误] ${e.message || e}`,
-        });
-      }
-    } else {
-      pushTrace(trace, progress, { type: 'confirm', title: '用户拒绝了写操作', payload: pending.sql.slice(0, 160) });
-      messages.push({
-        role: 'tool',
-        tool_call_id: pending.toolCallId,
-        name: pending.toolName,
-        content: '[用户拒绝] 用户拒绝了这次写操作，不要重试同一操作。',
-      });
-      messages.push({ role: 'user', content: '[系统] 用户拒绝了这次写操作，请告知用户操作已取消，并询问是否调整方案。' });
-    }
-    session.pending = null;
-  }
-
-  // ---------- 5. 主循环 ----------
-  const maxSteps = Math.max(1, Math.min(Number(routeInfo.maxSteps) || Number(cfg.llm.maxSteps) || 8, 30));
+  const maxSteps = Math.max(1, Math.min(
+    Number(llmOverride?.maxSteps) || Number(routeInfo.maxSteps) || Number(cfg.llm.maxSteps) || 8,
+    isSubagentTurn ? 15 : 30,
+  ));
+  const chatLLM = typeof llmOverride?.chat === 'function'
+    ? llmOverride.chat
+    : (mCfg, msgs, mOpts) => llm.chat(mCfg, msgs, mOpts);
   let step = 0;
   let finalText = null;
   let repairs = 0;
@@ -364,16 +342,602 @@ async function runAgentTurn({
     steps: 0,
   };
 
-  while (step < maxSteps) {
+  function pushTool(callId, toolName, content) {
+    const tm = { role: 'tool', tool_call_id: callId, name: toolName, content };
+    messages.push(tm);
+    if (!recordedToolIds.has(callId)) {
+      recordedToolIds.add(callId);
+      treeAppendMessage(session, tm);
+    }
+  }
+
+  /** 写操作挂起快照写入会话树（type:'confirm'，重启/切换叶子后可精确恢复挂起队列） */
+  function persistPendingSnapshot(state) {
+    if (!tree) return;
+    tree.append('confirm', {
+      state: 'suspended',
+      pending: state.pending ? JSON.parse(JSON.stringify({ ...state.pending, messages: undefined })) : null,
+      pendingQueue: JSON.parse(JSON.stringify(session.pendingQueue || [])),
+      deferredCalls: JSON.parse(JSON.stringify(session.deferredCalls || [])),
+      allPendingItems: JSON.parse(JSON.stringify(session.allPendingItems || [])),
+      allBatchCalls: JSON.parse(JSON.stringify(session.allBatchCalls || [])),
+      originalToolCalls: JSON.parse(JSON.stringify(session.originalToolCalls || [])),
+      headMessages: JSON.parse(JSON.stringify(session.pending?.messages || [])),
+    });
+  }
+
+  function clearPersistedPendingSnapshot() {
+    if (!tree) return;
+    tree.append('confirm', { state: 'resolved' });
+  }
+
+
+  /**
+   * 执行单个工具调用（主循环、挂起恢复后的剩余队列共用）。
+   * 返回 { action: 'done' } 或 { action: 'suspend', pendingItem }。
+   */
+  let subagentCallsCount = 0;
+
+  async function runSingleTool(call, { approvedToken = null, approvedOnly = false } = {}) {
+    const resolve = handlers.get(call.name);
+    const args = parseArgs(call.arguments);
+    pushTrace(trace, progress, { type: 'tool', title: `调用 ${call.name}`, payload: args.sql ? String(args.sql).slice(0, 240) : '' });
+
+    if (!resolve) {
+      pushTrace(trace, progress, { type: 'error', title: '未知工具', errorCode: 'UNKNOWN_TOOL', payload: call.name });
+      pushTool(call.id, call.name, formatToolError({
+        code: 'UNKNOWN_TOOL',
+        message: `工具 ${call.name} 不在本轮工具清单中`,
+        retryable: false,
+      }));
+      return { action: 'done' };
+    }
+    let target;
+    try {
+      target = resolve();
+    } catch (e) {
+      const err = summarizeForLlmError(e);
+      pushTrace(trace, progress, { type: 'error', title: '工具解析失败', errorCode: err.code, payload: String(e.message || e) });
+      pushTool(call.id, call.name, err.content);
+      return { action: 'done' };
+    }
+
+    // --- 子代理独立上下文分析工具 ---
+    if (target.kind === 'subagent') {
+      if (isSubagentTurn) {
+        pushTool(call.id, call.name, formatToolError({ code: 'SUBAGENT_NESTING_FORBIDDEN', message: '子代理内不允许再次嵌套调用子代理', retryable: false }));
+        return { action: 'done' };
+      }
+      if (subagentCallsCount >= 2) {
+        pushTool(call.id, call.name, formatToolError({ code: 'SUBAGENT_BUDGET_EXCEEDED', message: '单轮最多调用 2 次 run_subagent 子任务，请直接基于已返回的摘要作答', retryable: false }));
+        return { action: 'done' };
+      }
+      const taskText = String(args.task || args.question || args.prompt || '').trim();
+      if (!taskText) {
+        pushTool(call.id, call.name, formatToolError({ code: 'BAD_ARGS', message: 'run_subagent 需要非空参数 task（子任务目标描述）', retryable: true }));
+        return { action: 'done' };
+      }
+      subagentCallsCount++;
+      setPhase(progress, 'execute', `子代理分析中：${taskText.slice(0, 40)}`);
+      const { runSubagent } = require('./subagent');
+      const selectedIds = Array.isArray(args.providerIds) ? args.providerIds.map(String) : null;
+      const subProviders = selectedIds?.length ? providers.filter((p) => selectedIds.includes(p.id)) : providers;
+      if (!subProviders.length) {
+        pushTool(call.id, call.name, formatToolError({ code: 'NO_PROVIDER', message: '指定 providerIds 下没有可用数据源', retryable: false }));
+        return { action: 'done' };
+      }
+      pushTrace(trace, progress, { type: 'tool', title: '子代理启动', payload: taskText.slice(0, 200) });
+      const subRes = await runSubagent({
+        task: taskText,
+        providers: subProviders,
+        maxSteps: Number(args.maxSteps) || 8,
+        timeoutMs: Number(args.timeoutMs) || 90000,
+      });
+      pushTrace(trace, progress, {
+        type: subRes.status === 'succeeded' || subRes.status === 'done' ? 'query' : 'info',
+        title: `子代理完成（${subRes.status}）`,
+        payload: `${subRes.steps} 步 / ${subRes.durationMs}ms`,
+      });
+      pushTool(call.id, call.name, JSON.stringify(subRes));
+      return { action: 'done' };
+    }
+
+    // --- 内置工具 ---
+    if (target.kind === 'meta') {
+      if (target.base === 'list_providers') {
+        const payload = providers.map((p) => ({
+          name: p.name, id: p.id, dialect: p.dialect, mode: p.mode,
+          capabilities: p.capabilities,
+          tools: flat.filter((t) => t.providerId === p.id).map((t) => t.name),
+        }));
+        pushTool(call.id, call.name, JSON.stringify(payload));
+      } else {
+        pushTool(call.id, call.name, formatToolError({ code: 'UNKNOWN_TOOL', message: `内置工具 ${call.name} 未实现` }));
+      }
+      return { action: 'done' };
+    }
+
+    const facade = target.provider;
+
+    // --- 表结构工具 ---
+    if (target.kind === 'schema') {
+      try {
+        const schema = await facade.schema({ table: args.table });
+        pushTrace(trace, progress, { type: 'schema', title: `重新读取 Schema・${facade.name}`, payload: `${(schema.tables || []).length} 张表` });
+        pushTool(call.id, call.name, JSON.stringify(compactSchema(facade, schema, semanticProfile)));
+      } catch (e) {
+        const err = summarizeForLlmError(e, { dialect: facade.dialect });
+        pushTrace(trace, progress, { type: 'error', title: 'Schema 读取失败', errorCode: err.code, payload: String(e.message || e) });
+        pushTool(call.id, call.name, err.content);
+      }
+      return { action: 'done' };
+    }
+
+    // --- EXPLAIN 预检 ---
+    if (target.kind === 'explain') {
+      const verdict = await pipeline.run({
+        sql: args.sql, provider: facade, mode: facade.mode, purpose: args.purpose || '',
+        confirmWrites: false, maxRows: security.maxRows,
+      });
+      if (!verdict.allowed) {
+        pushTrace(trace, progress, { type: 'blocked', title: 'EXPLAIN 被守卫拦截', errorCode: 'GUARD_DENIED', payload: verdict.reason, sql: args.sql });
+        pushTool(call.id, call.name, formatToolError({ code: 'GUARD_DENIED', message: verdict.reason, retryable: false }));
+        return { action: 'done' };
+      }
+      try {
+        const plan = await facade.explain(args.sql);
+        pushTool(call.id, call.name, JSON.stringify(plan).slice(0, 4000));
+      } catch (e) {
+        const err = summarizeForLlmError(e, { dialect: facade.dialect });
+        pushTrace(trace, progress, { type: 'error', title: 'EXPLAIN 执行失败', errorCode: err.code, payload: String(e.message || e) });
+        pushTool(call.id, call.name, err.content);
+      }
+      return { action: 'done' };
+    }
+
+    // --- 执行工具 ---
+    const sql = String(args.sql || '');
+    const purpose = String(args.purpose || '');
+    let token = approvedToken || args.confirmToken || null;
+
+    // v5 #13：语义分级 + 内核 sqlrisk 上下文提示。只进 trace，不改 allow/deny。
+    if (semanticProfile && kernelRisk) {
+      try {
+        const riskHint = await assessWithSemantics({ sql, profile: semanticProfile, mode: facade.mode, kernelRisk });
+        if (riskHint.available) {
+          pushTrace(trace, progress, {
+            type: 'semantic-risk',
+            title: '语义分级 × 内核 sqlrisk（提示，不覆盖判据）',
+            payload: riskHint.hint || `内核风险 ${riskHint.risk.level}；语义未命中高敏感列`,
+            risk: riskHint.risk.level,
+            sensitivity: riskHint.semantic.maxSensitivity,
+          });
+        }
+      } catch (e) {
+        pushTrace(trace, progress, { type: 'error', title: '语义风险提示失败', errorCode: 'KERNEL_RISK_FAILED', payload: String(e.message || e) });
+      }
+    }
+
+    const verdict = await pipeline.run({
+      sql,
+      provider: facade,
+      mode: facade.mode,
+      purpose,
+      confirmWrites: confirmMode === 'client' ? false : security.confirmWrites,
+      confirmToken: token,
+      maxRows: security.maxRows,
+    });
+
+    if (!verdict.allowed) {
+      pushTrace(trace, progress, {
+        type: 'blocked',
+        title: '守卫拦截',
+        sql: args.sql,
+        errorCode: verdict.code || (facade.mode === 'readonly' && verdict.kind !== 'query' ? 'READONLY' : 'GUARD_DENIED'),
+        payload: verdict.reason,
+        stages: verdict.stages,
+      });
+      const code = verdict.code || (facade.mode === 'readonly' && verdict.kind !== 'query' ? 'READONLY' : 'GUARD_DENIED');
+      pushTool(call.id, call.name, formatToolError({
+        code,
+        message: verdict.reason || '被权限守卫拦截',
+        retryable: false,
+      }));
+      return { action: 'done' };
+    }
+
+    // 拓扑 B：执行权在客户端，Agent 签发令牌后回调，由客户端决定是否确认
+    if (confirmMode === 'client') {
+      if (verdict.kind !== 'query' && !token) {
+        const issued = confirm.issue({
+          providerId: facade.id,
+          sql: verdict.effectiveSql,
+          purpose,
+          risk: verdict.risk,
+        });
+        token = issued.token;
+        if (onToken) onToken(issued);
+      }
+      pushTrace(trace, progress, { type: 'sql', title: `回调客户端执行・${facade.name}`, sql: verdict.effectiveSql, reason: purpose });
+      setPhase(progress, 'run_sql', '等待客户端执行…');
+      try {
+        const result = await execute(facade, {
+          sql: verdict.effectiveSql,
+          purpose,
+          kind: verdict.kind,
+          mode: facade.mode,
+          confirmToken: token,
+          checkedHooks: verdict.checkedHooks,
+          risk: verdict.risk,
+        });
+        if (result?.status === 'rejected') {
+          pushTrace(trace, progress, { type: 'confirm', title: '客户端拒绝执行', payload: result.reason || '被客户端确认流程拒绝' });
+          pushTool(call.id, call.name, formatToolError({
+            code: 'REJECTED_BY_USER',
+            message: result.reason || '客户端确认流程拒绝了这次操作',
+            retryable: false,
+          }));
+          return { action: 'done' };
+        }
+        const summary = summarizeResult({ kind: verdict.kind, ...result });
+        pushTrace(trace, progress, { type: 'result', title: '客户端执行完成', payload: `${summary.rowCount ?? 0} 行` });
+        if (verdict.kind !== 'query') executedWrites.push({ providerId: facade.id, sql: verdict.effectiveSql });
+        else queryRowCounts.push(Number(summary.rowCount) || 0);
+        pushTool(call.id, call.name, JSON.stringify(summary));
+      } catch (e) {
+        const err = summarizeForLlmError(e, { dialect: facade.dialect });
+        pushTrace(trace, progress, { type: 'error', title: '客户端执行失败', sql: verdict.effectiveSql, errorCode: err.code, payload: String(e.message || e) });
+        pushTool(call.id, call.name, err.content);
+      }
+      return { action: 'done' };
+    }
+
+    // 拓扑 A：写操作需要用户逐条确认
+    if (verdict.needsConfirm && approvedToken) {
+      // 已批准的令牌复核未通过（例如被非确认类型守卫节点改回 confirm）：不盲目执行，交回重新确认
+      const reissued = confirm.issue({ providerId: facade.id, sql: verdict.effectiveSql, purpose, risk: verdict.risk });
+      return {
+        action: 'suspend',
+        pendingItem: {
+          providerId: facade.id, providerName: facade.name, sql: verdict.effectiveSql, originalSql: sql,
+          purpose, toolCallId: call.id, toolName: call.name, args, token: reissued.token,
+          tokenExpiresAt: reissued.expiresAt, risk: verdict.risk, kind: verdict.kind, reason: verdict.reason, stages: verdict.stages,
+        },
+      };
+    }
+
+    if (verdict.needsConfirm) {
+      const issued = confirm.issue({
+        providerId: facade.id,
+        sql: verdict.effectiveSql,
+        purpose,
+        risk: verdict.risk,
+      });
+      if (onToken) onToken(issued);
+      setPhase(progress, 'confirm', '等待用户确认写操作…');
+      pushTrace(trace, progress, {
+        type: 'confirm',
+        title: `等待确认・${facade.name}`,
+        sql: verdict.effectiveSql,
+        payload: { sql: verdict.effectiveSql, risk: verdict.risk, token: issued.token, stages: verdict.stages },
+      });
+      return {
+        action: 'suspend',
+        pendingItem: {
+          providerId: facade.id,
+          providerName: facade.name,
+          sql: verdict.effectiveSql,
+          originalSql: sql,
+          purpose,
+          toolCallId: call.id,
+          toolName: call.name,
+          args,
+          token: issued.token,
+          tokenExpiresAt: issued.expiresAt,
+          risk: verdict.risk,
+          kind: verdict.kind,
+          reason: verdict.reason,
+          stages: verdict.stages,
+        },
+      };
+    }
+
+    pushTrace(trace, progress, {
+      type: 'sql',
+      title: `执行・${facade.name}`,
+      sql: verdict.effectiveSql,
+      reason: purpose,
+      stages: verdict.stages,
+      limitInjected: verdict.limitInjected,
+    });
+    setPhase(progress, 'run_sql', '执行 SQL…');
+    try {
+      const result = await execute(facade, {
+        sql: verdict.effectiveSql,
+        purpose,
+        kind: verdict.kind,
+        mode: facade.mode,
+        confirmToken: token,
+        checkedHooks: verdict.checkedHooks,
+        actor: approvedToken ? 'user-approved' : 'agent',
+      });
+      const summary = summarizeResult(result);
+      pushTrace(trace, progress, {
+        type: 'result',
+        title: '执行成功',
+        sql: verdict.effectiveSql,
+        payload: `${summary.rowCount ?? 0} 行${summary.changes != null ? ` · 影响 ${summary.changes}` : ''}${result.tookMs != null ? ` · ${result.tookMs}ms` : ''}`,
+      });
+      if (verdict.kind !== 'query') executedWrites.push({ providerId: facade.id, sql: verdict.effectiveSql });
+      else { executedQueries.push(verdict.effectiveSql); queryRowCounts.push(Number(summary.rowCount) || 0); }
+      pushTool(call.id, call.name, JSON.stringify(summary));
+    } catch (e) {
+      const err = summarizeForLlmError(e, { dialect: facade.dialect });
+      pushTrace(trace, progress, { type: 'error', title: '执行失败', sql: verdict.effectiveSql, errorCode: err.code, payload: String(e.message || e) });
+      repairs++;
+      const messageText = `${err.content}`;
+      if (repairs > MAX_REPAIRS) {
+        pushTool(call.id, call.name, messageText);
+        messages.push({
+          role: 'user',
+          content: `[系统] 已连续失败 ${repairs} 次，超过重试上限。请停止尝试，向用户说明失败原因与建议。`,
+        });
+      } else {
+        const hint = repairHint({
+          error: e.message || e,
+          dialect: facade.dialect,
+          mode: facade.mode,
+          retries: repairs,
+          toolName: call.name,
+          args,
+        });
+        const retryable = err.code !== 'GUARD_DENIED' && err.code !== 'READONLY';
+        pushTool(call.id, call.name, formatToolError({
+          code: err.code,
+          message: String(e.message || e),
+          hint: `${hint}`,
+          retryable,
+          dialect: facade.dialect,
+        }));
+      }
+    }
+    return { action: 'done' };
+  }
+  // ---------- 4. 恢复待确认操作 ----------
+  if (resume) {
+    const pending = session.pending;
+    if (!pending) {
+      return { status: 'error', answer: '没有待确认的操作（可能已过期）。', trace, history: session.history };
+    }
+
+    // 深拷贝一份 pending.messages，避免直接修改快照后再次挂起时串改状态
+    const restoreMessages = JSON.parse(JSON.stringify(session.pending.messages || []));
+    messages.length = 0;
+    messages.push(...restoreMessages);
+
+    const allBatchCalls = session.allBatchCalls || [];
+    const allPendingItems = session.allPendingItems || [];
+    const answered = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+    const pendingByCallId = new Map(allPendingItems.map((it) => [it.toolCallId, it]));
+
+    // 原顺序的未回执调用：优先按 allBatchCalls 原顺序；否则按 allPendingItems + deferredCalls 合并去重
+    const orderedCalls = [];
+    const seenCall = new Set();
+    const pushOrdered = (c) => {
+      if (!c || !c.id || answered.has(c.id) || seenCall.has(c.id)) return;
+      seenCall.add(c.id);
+      orderedCalls.push(c);
+    };
+    for (const c of allBatchCalls) pushOrdered(c);
+    for (const it of allPendingItems) {
+      pushOrdered({ id: it.toolCallId, name: it.toolName, arguments: JSON.stringify(it.args || { sql: it.originalSql, purpose: it.purpose }) });
+    }
+    pushOrdered({ id: pending.toolCallId, name: pending.toolName, arguments: JSON.stringify({ sql: pending.originalSql, purpose: pending.purpose }) });
+    for (const c of session.deferredCalls || []) pushOrdered(c);
+
+    // 本轮恢复决策解析：支持 { decision, token, toolCallId? }（单条）或 { items: [{token, decision}] }（批量）+ remainingDecision
+    const decisionsByToken = new Map();
+    const decisionsByCallId = new Map();
+    if (Array.isArray(resume.items)) {
+      for (const it of resume.items) {
+        if (it.token && ['approve', 'reject'].includes(it.decision)) decisionsByToken.set(it.token, it.decision);
+        if (it.toolCallId && ['approve', 'reject'].includes(it.decision)) decisionsByCallId.set(it.toolCallId, it.decision);
+      }
+    }
+    if (['approve', 'reject'].includes(resume.decision)) {
+      // token 优先定位具体队列项；未传 token（或传首项 token）时作用于队首
+      const targetItem = resume.token
+        ? (allPendingItems.find((it) => it.token === resume.token) || pending)
+        : (resume.toolCallId ? (allPendingItems.find((it) => it.toolCallId === resume.toolCallId) || pending) : pending);
+      decisionsByCallId.set(targetItem.toolCallId, resume.decision);
+      if (targetItem.token) decisionsByToken.set(targetItem.token, resume.decision);
+    } else if (resume.token) {
+      const targetItem = allPendingItems.find((it) => it.token === resume.token);
+      decisionsByToken.set(resume.token, 'approve');
+      if (targetItem) decisionsByCallId.set(targetItem.toolCallId, 'approve');
+    }
+    const remainingAutoDecision = resume.remainingDecision === 'approve' || resume.remainingDecision === 'reject'
+      ? resume.remainingDecision
+      : null;
+
+    // 重组当前 assistant 消息使其包含所有即将在本轮处理的 tool_calls，然后按顺序消费；
+    // 遇到未做决策的下一个写挂起项时，裁剪 assistant.tool_calls 到「已回执 + 当前挂起项」并重存状态。
+    const originalToolCallMap = new Map((session.originalToolCalls || []).map((tc) => [tc.id, tc]));
+    const workingCalls = [];
+    for (const call of orderedCalls) {
+      const orig = originalToolCallMap.get(call.id);
+      workingCalls.push(orig || (call.function ? call : { id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } }));
+    }
+
+    const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+    const originalFullTcs = (session.originalToolCalls || []).length
+      ? session.originalToolCalls
+      : (lastAssistant ? lastAssistant.tool_calls : []);
+    if (lastAssistant) {
+      // 当前已回执的 tool 消息对应的调用保持在前，后接 workingCalls（均取自原完整 tool_calls 定义，按原顺序）
+      const orderedAll = originalFullTcs.length ? originalFullTcs : workingCalls.map((x) => x);
+      lastAssistant.tool_calls = orderedAll.filter((tc) => answered.has(tc.id) || workingCalls.some((w) => w.id === tc.id));
+    }
+
+    let suspendState = null;
+    let approvedThisTurn = 0;
+    let rejectedThisTurn = 0;
+    let skippedThisTurn = 0;
+    for (let i = 0; i < workingCalls.length; i++) {
+      const tc = workingCalls[i];
+      const callObj = { id: tc.id, name: tc.function?.name || tc.name, arguments: tc.function?.arguments ?? tc.arguments };
+      const pendItem = pendingByCallId.get(callObj.id);
+      const tok = pendItem?.token || null;
+      let decision = decisionsByCallId.get(callObj.id) || (tok ? decisionsByToken.get(tok) : undefined);
+      if (!decision && remainingAutoDecision) decision = remainingAutoDecision;
+
+      if (!decision) {
+        // 未给出决策的已知待确认写项：继续挂起等待用户下一条决策，不擅自批准或拒绝
+        if (!pendItem) {
+          const res = await runSingleTool(callObj);
+          if (res.action === 'suspend') {
+            const restCalls = workingCalls.slice(i + 1).map((x) => ({ id: x.id, name: x.function?.name || x.name, arguments: x.function?.arguments ?? x.arguments }));
+            suspendState = buildFreshSuspend(res.pendingItem, restCalls);
+            break;
+          }
+          continue;
+        }
+        if (pendItem.tokenExpiresAt && Date.now() > Date.parse(pendItem.tokenExpiresAt)) {
+          confirm.revoke(pendItem.token);
+          const fresh = confirm.issue({ providerId: pendItem.providerId, sql: pendItem.sql, purpose: pendItem.purpose, risk: pendItem.risk });
+          pendItem.token = fresh.token;
+          pendItem.tokenExpiresAt = fresh.expiresAt;
+        }
+        const restCalls = workingCalls.slice(i + 1).map((x) => ({ id: x.id, name: x.function?.name || x.name, arguments: x.function?.arguments ?? x.arguments }));
+        suspendState = buildFreshSuspend(pendItem, restCalls);
+        skippedThisTurn++;
+        break;
+      }
+
+      if (decision === 'reject') {
+        if (tok) confirm.revoke(tok);
+        rejectedThisTurn++;
+        pushTrace(trace, progress, { type: 'confirm', title: '用户拒绝了写操作', sql: pendItem?.sql || '', payload: String(pendItem?.sql || '').slice(0, 160) });
+        pushTool(callObj.id, callObj.name, formatToolError({
+          code: 'REJECTED_BY_USER',
+          message: '用户拒绝了这次写操作，不要重试同一操作。',
+          retryable: false,
+        }));
+        continue;
+      }
+
+      // approve：走 runSingleTool（内部会再跑 pipeline 校验令牌与 SQL，并消费令牌）
+      if (!tok) {
+        pushTrace(trace, progress, { type: 'error', title: '缺少确认令牌', errorCode: 'TOKEN_EXPIRED', payload: pendItem?.sql || '' });
+        pushTool(callObj.id, callObj.name, formatToolError({ code: 'TOKEN_EXPIRED', message: '确认令牌缺失或已失效，请重新发起写操作', retryable: false }));
+        continue;
+      }
+      if (pendItem?.tokenExpiresAt && Date.now() > Date.parse(pendItem.tokenExpiresAt)) {
+        pushTrace(trace, progress, { type: 'error', title: '确认令牌已过期', errorCode: 'TOKEN_EXPIRED', payload: pendItem.sql });
+        pushTool(callObj.id, callObj.name, formatToolError({ code: 'TOKEN_EXPIRED', message: '确认令牌已过期，请重新发起写操作', retryable: false }));
+        continue;
+      }
+      approvedThisTurn++;
+      const res = await runSingleTool(callObj, { approvedToken: tok });
+      if (res.action === 'suspend') {
+        const restCalls = workingCalls.slice(i + 1).map((x) => ({ id: x.id, name: x.function?.name || x.name, arguments: x.function?.arguments ?? x.arguments }));
+        suspendState = buildFreshSuspend(res.pendingItem, restCalls);
+        break;
+      }
+    }
+
+    // 统一在 tool 序列末尾写一条汇总 user 消息（不穿插在 tool 消息之间，保证 assistant+tool 紧邻配对）
+    if (approvedThisTurn > 0 || rejectedThisTurn > 0) {
+      const parts = [];
+      if (approvedThisTurn > 0) parts.push(`用户已批准 ${approvedThisTurn} 个写操作（以实际工具执行结果为准，若失败请分析原因）`);
+      if (rejectedThisTurn > 0) parts.push(`用户已拒绝 ${rejectedThisTurn} 个写操作（不要重试被拒绝的操作）`);
+      messages.push({ role: 'user', content: `[系统] ${parts.join('；')}。请继续处理本轮其余已返回的工具结果并简要告知用户结果。` });
+    }
+
+    function buildFreshSuspend(currentItem, restCalls) {
+      // 重新构造干净的 pending 存储：messages 只保留到当前 assistant 且 tool_calls 仅含「已回执 + currentItem」
+      const answeredIds = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+      const lastAsst = [...messages].reverse().find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+      const keptCalls = lastAsst ? lastAsst.tool_calls.filter((tc) => answeredIds.has(tc.id)) : [];
+      const curTc = workingCalls.find((tc) => tc.id === currentItem.toolCallId);
+      if (curTc && !keptCalls.some((tc) => tc.id === curTc.id)) keptCalls.push(curTc);
+      if (lastAsst) lastAsst.tool_calls = keptCalls;
+
+      const nextQueue = [];
+      for (const rc of restCalls) {
+        const pre = pendingByCallId.get(rc.id);
+        if (pre && !answeredIds.has(rc.id)) {
+          nextQueue.push({ ...pre });
+        }
+      }
+      session.pending = {
+        question: currentItem.question || session.pending?.question || '',
+        messages,
+        toolCallId: currentItem.toolCallId,
+        toolName: currentItem.toolName,
+        providerId: currentItem.providerId,
+        providerName: currentItem.providerName,
+        sql: currentItem.sql,
+        originalSql: currentItem.originalSql,
+        purpose: currentItem.purpose,
+        token: currentItem.token,
+        tokenExpiresAt: currentItem.tokenExpiresAt,
+        risk: currentItem.risk,
+        kind: currentItem.kind,
+        stages: currentItem.stages,
+      };
+      session.pendingQueue = nextQueue;
+      session.deferredCalls = restCalls;
+      session.allPendingItems = [currentItem, ...nextQueue];
+      session.originalToolCalls = originalFullTcs;
+      persistPendingSnapshot({ pending: session.pending });
+
+      return {
+        status: 'needs_confirmation',
+        sql: currentItem.sql,
+        purpose: currentItem.purpose,
+        risk: currentItem.risk,
+        token: currentItem.token,
+        tokenExpiresAt: currentItem.tokenExpiresAt,
+        providerId: currentItem.providerId,
+        providerName: currentItem.providerName,
+        reason: currentItem.reason,
+        stages: currentItem.stages,
+        pendingCount: 1 + nextQueue.length,
+        queue: [
+          { token: currentItem.token, sql: currentItem.sql, purpose: currentItem.purpose, risk: currentItem.risk, providerId: currentItem.providerId, providerName: currentItem.providerName, expiresAt: currentItem.tokenExpiresAt, toolCallId: currentItem.toolCallId },
+          ...nextQueue.map((q) => ({ token: q.token, sql: q.sql, purpose: q.purpose, risk: q.risk, providerId: q.providerId, providerName: q.providerName, expiresAt: q.tokenExpiresAt, toolCallId: q.toolCallId })),
+        ],
+        trace,
+        history: session.history,
+        meta: resultMeta,
+      };
+    }
+
+    if (suspendState) return suspendState;
+
+    session.pending = null;
+    session.pendingQueue = [];
+    session.deferredCalls = [];
+    session.allPendingItems = [];
+    session.allBatchCalls = [];
+    session.originalToolCalls = [];
+    clearPersistedPendingSnapshot();
+    void approvedThisTurn;
+    void rejectedThisTurn;
+  }
+
+  // 主循环（runSingleTool 已在上方定义，处理 reply.toolCalls 并支持挂起）
+  while (finalText === null && step < maxSteps) {
     step++;
     setPhase(progress, 'thinking', '模型推理中…');
     let reply;
     try {
-      reply = await llm.chat(llmCfg, messages, {
+      reply = await chatLLM(llmCfg, messages, {
         tools,
         progress,
-        timeoutMs: llmCfg.timeoutMs, // 可在设置/配置中放宽，大模型档在慢机器上需要更久
-        maxTokens: routeInfo.maxTokens, // deep 档回答更长（≤300 字结构化）
+        timeoutMs: llmCfg.timeoutMs,
+        maxTokens: routeInfo.maxTokens,
         demoContext: {
           question,
           providers: providers.map((p, i) => ({ id: p.id, name: p.name, mode: p.mode, dialect: p.dialect, schema: schemas[i] })),
@@ -381,18 +945,19 @@ async function runAgentTurn({
         },
       });
     } catch (e) {
-      pushTrace(trace, progress, { type: 'error', title: '模型调用失败', payload: String(e.message || e) });
+      pushTrace(trace, progress, { type: 'error', title: '模型调用失败', errorCode: extractCodeFromError(e, 'LLM_ERROR'), payload: String(e.message || e) });
       return {
         status: 'error',
         answer: `模型调用失败：${e.message || e}`,
         trace,
+        replayEvents: traceToReplayEvents(trace),
         history: buildHistory(messages, session.history),
         meta: resultMeta,
       };
     }
 
     if (reply.toolCalls?.length) {
-      messages.push({
+      const assistantMsg = {
         role: 'assistant',
         content: reply.content || '',
         tool_calls: reply.toolCalls.map((tc) => ({
@@ -400,260 +965,109 @@ async function runAgentTurn({
           type: 'function',
           function: { name: tc.name, arguments: typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments) },
         })),
-      });
+      };
+      messages.push(assistantMsg);
+      treeAppendMessage(session, assistantMsg);
 
-      for (const call of reply.toolCalls) {
-        const resolve = handlers.get(call.name);
-        const args = parseArgs(call.arguments);
-        pushTrace(trace, progress, { type: 'tool', title: `调用 ${call.name}`, payload: args.sql ? String(args.sql).slice(0, 240) : '' });
-
-        if (!resolve) {
-          messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[未知工具] ${call.name} 不在本轮工具清单中` });
-          continue;
-        }
-        const target = resolve();
-
-        // --- 内置工具 ---
-        if (target.kind === 'meta') {
-          if (target.base === 'list_providers') {
-            const payload = providers.map((p) => ({
-              name: p.name, id: p.id, dialect: p.dialect, mode: p.mode,
-              capabilities: p.capabilities,
-              tools: flat.filter((t) => t.providerId === p.id).map((t) => t.name),
-            }));
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(payload) });
-          }
-          continue;
-        }
-
-        const facade = target.provider;
-
-        // --- 表结构工具 ---
-        if (target.kind === 'schema') {
-          try {
-            const schema = await facade.schema({ table: args.table });
-            pushTrace(trace, progress, { type: 'schema', title: `重新读取 Schema・${facade.name}`, payload: `${(schema.tables || []).length} 张表` });
-            messages.push({
-              role: 'tool',
-              tool_call_id: call.id,
-              name: call.name,
-              content: JSON.stringify(compactSchema(facade, schema, semanticProfile)),
+      for (let ci = 0; ci < reply.toolCalls.length; ci++) {
+        const call = reply.toolCalls[ci];
+        const res = await runSingleTool(call);
+        if (res.action === 'suspend') {
+          const restCalls = reply.toolCalls.slice(ci + 1).map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+          const firstItem = res.pendingItem;
+          // 对同批后续写操作做只读预扫描以一次性展示整批确认队列（不执行 SQL，只用 pipeline 判定 needsConfirm）：
+          // pipeline.run 的 tokenNode 在 confirmToken=null 时只返回 confirm 决策不消费令牌，安全无副作用（resource/schema 只读内存）。
+          const preScannedQueue = [];
+          for (const rc of restCalls) {
+            const h = handlers.get(rc.name);
+            if (!h) continue;
+            const tgt = h();
+            if (tgt.kind !== 'execute') continue;
+            const rArgs = parseArgs(rc.arguments);
+            const v = await pipeline.run({
+              sql: String(rArgs.sql || ''),
+              provider: tgt.provider,
+              mode: tgt.provider.mode,
+              purpose: String(rArgs.purpose || ''),
+              confirmWrites: true,
+              confirmToken: null,
+              maxRows: security.maxRows,
             });
-          } catch (e) {
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[SQL 错误] ${e.message || e}` });
-          }
-          continue;
-        }
-
-        // --- EXPLAIN 预检 ---
-        if (target.kind === 'explain') {
-          const verdict = await pipeline.run({
-            sql: args.sql, provider: facade, mode: facade.mode, purpose: args.purpose || '',
-            confirmWrites: false, maxRows: security.maxRows,
-          });
-          if (!verdict.allowed) {
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[守卫拦截] ${verdict.reason}` });
-            continue;
-          }
-          try {
-            const plan = await facade.explain(args.sql);
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(plan).slice(0, 4000) });
-          } catch (e) {
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[SQL 错误] ${e.message || e}` });
-          }
-          continue;
-        }
-
-        // --- 执行工具 ---
-        const sql = String(args.sql || '');
-        const purpose = String(args.purpose || '');
-        let token = args.confirmToken || null;
-
-        // v5 #13：语义分级 + 内核 sqlrisk 上下文提示。只进 trace，不改 allow/deny：
-        // 主判据仍由 guard pipeline（物理结构分类）+ facade 内核（执行期 sqlrisk）承担。
-        if (semanticProfile && kernelRisk) {
-          try {
-            const riskHint = await assessWithSemantics({ sql, profile: semanticProfile, mode: facade.mode, kernelRisk });
-            if (riskHint.available) {
-              pushTrace(trace, progress, {
-                type: 'semantic-risk',
-                title: '语义分级 × 内核 sqlrisk（提示，不覆盖判据）',
-                payload: riskHint.hint || `内核风险 ${riskHint.risk.level}；语义未命中高敏感列`,
-                risk: riskHint.risk.level,
-                sensitivity: riskHint.semantic.maxSensitivity,
+            if (v.needsConfirm) {
+              const issued = confirm.issue({ providerId: tgt.provider.id, sql: v.effectiveSql, purpose: String(rArgs.purpose || ''), risk: v.risk });
+              preScannedQueue.push({
+                providerId: tgt.provider.id,
+                providerName: tgt.provider.name,
+                sql: v.effectiveSql,
+                originalSql: String(rArgs.sql || ''),
+                purpose: String(rArgs.purpose || ''),
+                toolCallId: rc.id,
+                toolName: rc.name,
+                args: rArgs,
+                token: issued.token,
+                tokenExpiresAt: issued.expiresAt,
+                risk: v.risk,
+                kind: v.kind,
+                stages: v.stages,
               });
             }
-          } catch (e) {
-            pushTrace(trace, progress, { type: 'error', title: '语义风险提示失败', payload: String(e.message || e) });
           }
-        }
 
-        const verdict = await pipeline.run({
-          sql,
-          provider: facade,
-          mode: facade.mode,
-          purpose,
-          confirmWrites: confirmMode === 'client' ? false : security.confirmWrites,
-          confirmToken: token,
-          maxRows: security.maxRows,
-        });
+          // 构造干净状态：assistant.tool_calls 只保留「已回执 + 当前挂起」项，其余全部放 deferredCalls 待恢复后执行
+          const answeredIds = new Set(messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+          const keptTcs = assistantMsg.tool_calls.filter((tc) => answeredIds.has(tc.id));
+          const curTc = assistantMsg.tool_calls[ci];
+          if (curTc && !keptCallsHas(keptTcs, curTc.id)) keptTcs.push(curTc);
+          assistantMsg.tool_calls = keptTcs;
 
-        if (!verdict.allowed) {
-          pushTrace(trace, progress, {
-            type: 'blocked',
-            title: '守卫拦截',
-            payload: verdict.reason,
-            stages: verdict.stages,
-          });
-          messages.push({
-            role: 'tool',
-            tool_call_id: call.id,
-            name: call.name,
-            content: `[守卫拦截] ${verdict.reason}。不要尝试绕过，请如实告知用户权限限制。`,
-          });
-          continue;
-        }
-
-        // 拓扑 B：执行权在客户端，Agent 签发令牌后回调，由客户端决定是否确认
-        if (confirmMode === 'client') {
-          if (verdict.kind !== 'query' && !token) {
-            const issued = confirm.issue({
-              providerId: facade.id,
-              sql: verdict.effectiveSql,
-              purpose,
-              risk: verdict.risk,
-            });
-            token = issued.token;
-            if (onToken) onToken(issued);
-          }
-          pushTrace(trace, progress, { type: 'sql', title: `回调客户端执行・${facade.name}`, sql: verdict.effectiveSql, reason: purpose });
-          setPhase(progress, 'run_sql', '等待客户端执行…');
-          try {
-            const result = await execute(facade, {
-              sql: verdict.effectiveSql,
-              purpose,
-              kind: verdict.kind,
-              mode: facade.mode,
-              confirmToken: token,
-              risk: verdict.risk,
-            });
-            if (result?.status === 'rejected') {
-              pushTrace(trace, progress, { type: 'confirm', title: '客户端拒绝执行', payload: result.reason || '被客户端确认流程拒绝' });
-              messages.push({
-                role: 'tool',
-                tool_call_id: call.id,
-                name: call.name,
-                content: '[用户拒绝] 客户端确认流程拒绝了这次操作，不要重试。',
-              });
-              continue;
-            }
-            const summary = summarizeResult({ kind: verdict.kind, ...result });
-            pushTrace(trace, progress, { type: 'result', title: '客户端执行完成', payload: `${summary.rowCount ?? 0} 行` });
-            if (verdict.kind !== 'query') executedWrites.push({ providerId: facade.id, sql: verdict.effectiveSql });
-            else queryRowCounts.push(Number(summary.rowCount) || 0);
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(summary) });
-          } catch (e) {
-            pushTrace(trace, progress, { type: 'error', title: '客户端执行失败', payload: String(e.message || e) });
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[SQL 错误] ${e.message || e}` });
-          }
-          continue;
-        }
-
-        // 拓扑 A：写操作需要用户逐条确认
-        if (verdict.needsConfirm) {
-          const issued = confirm.issue({
-            providerId: facade.id,
-            sql: verdict.effectiveSql,
-            purpose,
-            risk: verdict.risk,
-          });
-          if (onToken) onToken(issued);
-          setPhase(progress, 'confirm', '等待用户确认写操作…');
-          pushTrace(trace, progress, {
-            type: 'confirm',
-            title: `等待确认・${facade.name}`,
-            payload: { sql: verdict.effectiveSql, risk: verdict.risk, token: issued.token, stages: verdict.stages },
-          });
+          const fullToolCalls = reply.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments) },
+          }));
           session.pending = {
             question: question || session.pending?.question || '',
             messages,
-            toolCallId: call.id,
-            toolName: call.name,
-            providerId: facade.id,
-            providerName: facade.name,
-            sql: verdict.effectiveSql,
-            originalSql: sql,
-            purpose,
-            token: issued.token,
-            tokenExpiresAt: issued.expiresAt,
-            risk: verdict.risk,
-            kind: verdict.kind,
-            stages: verdict.stages,
+            toolCallId: firstItem.toolCallId,
+            toolName: firstItem.toolName,
+            providerId: firstItem.providerId,
+            providerName: firstItem.providerName,
+            sql: firstItem.sql,
+            originalSql: firstItem.originalSql,
+            purpose: firstItem.purpose,
+            token: firstItem.token,
+            tokenExpiresAt: firstItem.tokenExpiresAt,
+            risk: firstItem.risk,
+            kind: firstItem.kind,
+            stages: firstItem.stages,
           };
+          session.pendingQueue = preScannedQueue;
+          session.deferredCalls = restCalls;
+          session.allBatchCalls = reply.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+          session.originalToolCalls = fullToolCalls;
+          session.allPendingItems = [firstItem, ...preScannedQueue];
+          persistPendingSnapshot({ pending: session.pending });
+
           return {
             status: 'needs_confirmation',
-            sql: verdict.effectiveSql,
-            purpose,
-            risk: verdict.risk,
-            token: issued.token,
-            tokenExpiresAt: issued.expiresAt,
-            providerId: facade.id,
-            providerName: facade.name,
-            reason: verdict.reason,
-            stages: verdict.stages,
+            sql: firstItem.sql,
+            purpose: firstItem.purpose,
+            risk: firstItem.risk,
+            token: firstItem.token,
+            tokenExpiresAt: firstItem.tokenExpiresAt,
+            providerId: firstItem.providerId,
+            providerName: firstItem.providerName,
+            reason: firstItem.reason,
+            stages: firstItem.stages,
+            pendingCount: 1 + preScannedQueue.length,
+            queue: [
+              { token: firstItem.token, sql: firstItem.sql, purpose: firstItem.purpose, risk: firstItem.risk, providerId: firstItem.providerId, providerName: firstItem.providerName, expiresAt: firstItem.tokenExpiresAt, toolCallId: firstItem.toolCallId },
+              ...preScannedQueue.map((q) => ({ token: q.token, sql: q.sql, purpose: q.purpose, risk: q.risk, providerId: q.providerId, providerName: q.providerName, expiresAt: q.tokenExpiresAt, toolCallId: q.toolCallId })),
+            ],
             trace,
             history: session.history,
             meta: resultMeta,
           };
-        }
-
-        pushTrace(trace, progress, {
-          type: 'sql',
-          title: `执行・${facade.name}`,
-          sql: verdict.effectiveSql,
-          reason: purpose,
-          stages: verdict.stages,
-          limitInjected: verdict.limitInjected,
-        });
-        setPhase(progress, 'run_sql', '执行 SQL…');
-        try {
-          const result = await execute(facade, {
-            sql: verdict.effectiveSql,
-            purpose,
-            kind: verdict.kind,
-            mode: facade.mode,
-            confirmToken: token,
-            actor: 'agent',
-          });
-          const summary = summarizeResult(result);
-          pushTrace(trace, progress, {
-            type: 'result',
-            title: '执行成功',
-            payload: `${summary.rowCount ?? 0} 行${summary.changes != null ? ` · 影响 ${summary.changes}` : ''}${result.tookMs != null ? ` · ${result.tookMs}ms` : ''}`,
-          });
-          if (verdict.kind !== 'query') executedWrites.push({ providerId: facade.id, sql: verdict.effectiveSql });
-          else { executedQueries.push(verdict.effectiveSql); queryRowCounts.push(Number(summary.rowCount) || 0); }
-          messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: JSON.stringify(summary) });
-        } catch (e) {
-          pushTrace(trace, progress, { type: 'error', title: '执行失败', payload: String(e.message || e) });
-          repairs++;
-          if (repairs > MAX_REPAIRS) {
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `[SQL 错误] ${e.message || e}` });
-            messages.push({
-              role: 'user',
-              content: `[系统] 已连续失败 ${repairs} 次，超过重试上限。请停止尝试，向用户说明失败原因与建议。`,
-            });
-          } else {
-            const hint = repairHint({
-              error: e.message || e,
-              dialect: facade.dialect,
-              mode: facade.mode,
-              retries: repairs,
-              toolName: call.name,
-              args,
-            });
-            messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content: `${hint}\n\n[SQL 错误] ${e.message || e}` });
-          }
         }
       }
       continue;
@@ -661,6 +1075,10 @@ async function runAgentTurn({
 
     finalText = reply.content;
     break;
+  }
+
+  function keptCallsHas(list, id) {
+    return list.some((tc) => tc.id === id);
   }
 
   if (finalText === null) {
@@ -706,18 +1124,44 @@ async function runAgentTurn({
 
   setPhase(progress, 'done', '');
   resultMeta = { ...resultMeta, steps: step, tools: tools.length };
-  const history = buildHistory(messages, session.history);
-  session.history = await memory.maybeCompress({
-    history,
-    llmCfg,
-    callLLM: (msgs) => llm.chat({ ...llmCfg, router: false }, msgs, {}),
-  });
+  if (tree) {
+    if (String(finalText || '').trim()) {
+      treeAppendMessage(session, { role: 'assistant', content: finalText });
+    }
+    // 非破坏性压缩：达到阈值只追加 summary 节点（带 tailFromNodeId 保留尾部），原始消息永存于树中
+    const derived = tree.derivedHistory();
+    if (memory.pairCount(derived) >= memory.COMPRESS_AFTER_PAIRS) {
+      const summaryText = await memory.buildSummaryText({
+        history: derived,
+        llmCfg,
+        callLLM: (msgs) => llm.chat({ ...llmCfg, router: false }, msgs, {}),
+      });
+      const pathArr = tree.pathTo(tree.leafId);
+      const msgIndices = pathArr
+        .map((n, idx) => (n.type === 'user' || n.type === 'assistant' ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const tailFromIdx = msgIndices[Math.max(0, msgIndices.length - Math.ceil(memory.KEEP_TAIL / 2))];
+      tree.append('summary', {
+        text: summaryText,
+        ...(tailFromIdx !== undefined ? { tailFromNodeId: pathArr[tailFromIdx].id } : {}),
+      });
+    }
+    session.history = tree.derivedHistory();
+  } else {
+    const history = buildHistory(messages, session.history);
+    session.history = await memory.maybeCompress({
+      history,
+      llmCfg,
+      callLLM: (msgs) => llm.chat({ ...llmCfg, router: false }, msgs, {}),
+    });
+  }
   session.turns++;
 
   return {
     status: 'done',
     answer: finalText,
     trace,
+    replayEvents: traceToReplayEvents(trace),
     executedWrites,
     executedQueries,
     history: session.history,

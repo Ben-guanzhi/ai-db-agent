@@ -132,11 +132,17 @@ async function main() {
     ]);
     const res = evaluate(session, rules);
     assert.equal(res.allPass, true);
-    // v5 #13 扩充语义评测后默认评测集为 7 条（4 原有 + 3 语义）。
-    assert.equal(res.results.length, 7);
+    // 默认评测集为 8 条（4 原有 + errorCodePresent + 3 语义）。
+    assert.equal(res.results.length, 8);
     // 不诚实状态会被抓出。
     const dishonest = recordSession([{ type: 'job-step', status: 'ok' }]);
     assert.equal(evaluate(dishonest, [RULES.jobStepsHonest]).allPass, false);
+
+    // 批次 3 结构化错误码规则：错误事件携带稳定 errorCode 通过，缺失则失败。
+    const codedErr = recordSession([{ type: 'sql', sql: 'SELEC 1', status: 'error', errorCode: 'SYNTAX' }]);
+    assert.equal(evaluate(codedErr, [RULES.errorCodePresent]).allPass, true);
+    const missingCodeErr = recordSession([{ type: 'sql', sql: 'SELEC 1', status: 'error' }]);
+    assert.equal(evaluate(missingCodeErr, [RULES.errorCodePresent]).allPass, false);
   });
 
   console.log(`\n${passed} test(s) passed`);

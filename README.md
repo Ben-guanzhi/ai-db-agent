@@ -197,9 +197,29 @@ ai-db-agent/
 ## 测试
 
 ```powershell
-npm run smoke     # 42 项：守卫 / 协议 / 四种接入 / 双拓扑
-npm test          # smoke + 内联工具解析 + 内部依赖检查
+npm run smoke        # 46 项：守卫 / 协议 / 四种接入 / 双拓扑
+npm test             # smoke + 内联解析 + 分层门禁 + 批次 1~5 契约 + 评测/建议测试
+npm run test:batch5  # 批次 5：双向 stdio、Thread/Item 事件、子代理、只读 MCP 门面
 ```
+
+### 批次 5 新能力速览
+
+- **双向 stdio 反向请求**：stdio Provider 子进程可主动向宿主请求 `host.ping` / `host.listProviders` / `host.ui` / `host.confirm`；`host.confirm` 挂起后在 `GET /api/reverse-requests` 可查，并通过 `POST /api/providers/:id/reverse-requests/:requestId` 批准/拒绝，超时安全默认拒绝。
+- **Codex 风格 Thread / Turn / Item 事件**：`GET /api/protocol/schema` 返回协议 JSON Schema；`/api/events/:channel` 与 `/api/events` 支持 `Last-Event-ID` 断线补发（缺口过大时下发 `replay_gap`）；`GET /api/chat/turn/:id/events` 回放指定轮次的规范化事件。
+- **子代理分析（`run_subagent`）**：内置工具，用独立上下文与强制只读 facade 跑跨库/多表探索子任务，只向主对话回传摘要；禁嵌套调用子代理，最大步数与超时受控。
+- **只读 MCP Server 门面（供外部 AI 挂载本 Agent）**：仅提供 `list_data_sources`、`query_database`（强制 `kind==='query'` 纯查询，连 SET/多语句写也拒绝）、`describe_schema`、`ask_agent` 四个工具与 `schema://<id>` 资源：
+  - **stdio 挂载**（Claude Desktop / Cursor）：
+    ```json
+    {
+      "mcpServers": {
+        "ai-db-agent": {
+          "command": "node",
+          "args": ["D:/tools/db/ai-db-agent/ai-agent-core/mcp-server-stdio.js"]
+        }
+      }
+    }
+    ```
+  - **HTTP 挂载**：`POST http://127.0.0.1:3820/mcp`（MCP `2024-11-05` Streamable HTTP 无状态 JSON-RPC；如设置环境变量 `MCP_HTTP_TOKEN`，请求须带 `Authorization: Bearer <token>`）。
 
 冒烟测试使用隔离的临时数据目录（`AI_DB_AGENT_DATA_DIR`），不会改动真实配置。
 
@@ -224,7 +244,7 @@ npm test          # smoke + 内联工具解析 + 内部依赖检查
 
 - 服务仅监听 `127.0.0.1`；`data/config.json` 含数据库密码明文，请勿提交或分享。
 - 生产建议：为 AI 单独建低权限账号；只读数据源配只读账号，形成双保险。
-- 会话、确认令牌与轮次状态保存在内存，重启后清空（配置与审计落盘）。
+- 会话历史与写操作挂起快照持久化为 append-only JSONL 会话树（`data/sessions/<sessionId>.jsonl`，支持 resume / fork / 非破坏性 summary）；运行中轮次进度仍存内存重启清空。一次性确认令牌只存内存，重启恢复挂起项时会重签令牌，仍需用户显式批准并通过守卫复核。审计 JSONL 记录带 `prevHash`/`hash` 哈希链，可通过 `GET /api/audit/verify` 校验是否被事后篡改（能检测本机改动，非远程密钥存证）。
 - MCP 适配器覆盖 stdio 与简单 HTTP JSON-RPC；依赖 MCP Streamable HTTP/SSE 的 Server 需额外适配。
 - 远程 Provider 以访问令牌（`Authorization: Bearer`）保护，仅用于受信内网。
 - `desktop/` 是 v1 的 Wails 桌面端，未纳入本次重构；本次重设计以 Node Agent Runtime 与 Web 工作台为准。

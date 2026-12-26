@@ -3,6 +3,7 @@
  * 驱动层兜底：只读模式使用 BEGIN TRANSACTION READ ONLY。
  */
 const { Client } = require('pg');
+const net = require('node:net');
 const { BaseProvider } = require('../_kit/provider');
 const { blockWritesTo } = require('../_kit/hooks');
 
@@ -42,23 +43,58 @@ async function testConnection(cfg) {
   }
 }
 
-async function execute(cfg, sql, readOnly) {
+/** PostgreSQL CancelRequest 协议报文（16 字节，无需密码/认证握手）。 */
+function sendPgCancel(cfg, processID, secretKey) {
+  return new Promise((resolve) => {
+    if (!processID || secretKey === undefined || secretKey === null) return resolve();
+    const buf = Buffer.alloc(16);
+    buf.writeInt32BE(16, 0);
+    buf.writeInt32BE(80877102, 4);
+    buf.writeInt32BE(processID, 8);
+    buf.writeInt32BE(secretKey, 12);
+    const sock = net.createConnection({
+      host: cfg.host || '127.0.0.1',
+      port: Number(cfg.port || 5432),
+    });
+    const done = () => { try { sock.destroy(); } catch { /* ignore */ } resolve(); };
+    const timer = setTimeout(done, 1500);
+    sock.once('connect', () => sock.end(buf));
+    sock.once('close', () => { clearTimeout(timer); done(); });
+    sock.once('error', () => { clearTimeout(timer); done(); });
+  });
+}
+
+async function execute(cfg, sql, readOnly, opts = {}) {
+  const signal = opts.signal;
   const client = await makeClient(cfg);
   let inTx = false;
+  let aborted = false;
+  const onAbort = () => {
+    if (aborted) return;
+    aborted = true;
+    // 先发协议级 CancelRequest 让服务端中止当前语句；随后关闭本连接，
+    // 确保超时 Promise 之外不会留下卡死事务的会话。
+    sendPgCancel(cfg, client.processID, client.secretKey).finally(() => {
+      try { client.end().catch(() => {}); } catch { /* ignore */ }
+    });
+  };
   try {
     if (readOnly) { await client.query('BEGIN TRANSACTION READ ONLY'); inTx = true; }
+    if (signal?.aborted) { onAbort(); throw new Error('查询已被取消'); }
+    signal?.addEventListener('abort', onAbort, { once: true });
     const trimmed = String(sql).trim().replace(/;\s*$/, '');
     const isQuery = /^\s*(SELECT|WITH|SHOW|EXPLAIN|VALUES|TABLE)\b/i.test(trimmed);
     const r = await client.query(trimmed);
-    if (inTx) { await client.query('ROLLBACK'); inTx = false; }
+    if (inTx && !aborted) { await client.query('ROLLBACK'); inTx = false; }
     if (isQuery) {
       return { rows: r.rows || [], rowCount: r.rowCount ?? (r.rows || []).length, fields: (r.fields || []).map((f) => f.name) };
     }
     return { rows: [], rowCount: r.rowCount ?? 0, fields: [], changes: r.rowCount ?? 0 };
   } catch (e) {
-    try { if (inTx) await client.query('ROLLBACK'); } catch { /* ignore */ }
+    try { if (inTx && !aborted) await client.query('ROLLBACK'); } catch { /* ignore */ }
     throw e;
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     try { await client.end(); } catch { /* ignore */ }
   }
 }
@@ -115,4 +151,5 @@ function create({ id, name, connection, mode, options = {}, guard = {}, confirm 
   return provider;
 }
 
-module.exports = { type: 'postgresql', dialect, label, fields, create, driver: { testConnection, execute, getSchema } };
+const driver = { testConnection, execute, getSchema, cancellable: true };
+module.exports = { type: 'postgresql', dialect, label, fields, create, driver };

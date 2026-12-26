@@ -20,6 +20,7 @@ const audit = require('../infra/audit');
 const sessions = require('../core/session').store;
 const events = require('./events').events;
 const { startTurn } = require('./turn-runner');
+const { PROTOCOL_SCHEMA } = require('../core/thread-protocol');
 const { runAgentTurn } = require('../core/agent-loop');
 const { handler, httpError } = require('./http-kit');
 const llamaserver = require('../llm/llamaserver');
@@ -148,10 +149,25 @@ function buildHubRoutes() {
       purpose: '控制台手动执行',
       mode: facade.mode,
       skipConfirm: true,
+      checkedHooks: verdict.checkedHooks,
       actor: 'console',
     });
     res.json({ ...result, kind: verdict.kind, stages: verdict.stages, limitInjected: verdict.limitInjected });
   }));
+
+  // ---------------- Provider 反向请求（Provider → Host UI/确认） ----------------
+  router.get('/reverse-requests', (req, res) => {
+    res.json({ items: manager.listReverseRequests(req.query.providerId || null) });
+  });
+
+  router.post('/providers/:id/reverse-requests/:requestId', (req, res) => {
+    const ok = manager.replyReverseRequest(req.params.id, req.params.requestId, {
+      approved: req.body?.approved === true || req.body?.decision === 'approve',
+      reason: String(req.body?.reason || ''),
+    });
+    if (!ok) throw httpError(404, '反向请求不存在或已超时/处理');
+    res.json({ ok: true });
+  });
 
   // ---------------- 工具 / 守卫 / 审计 ----------------
   router.get('/tools', (req, res) => {
@@ -180,6 +196,10 @@ function buildHubRoutes() {
     }));
   });
 
+  router.get('/audit/verify', handler(async (_req, res) => {
+    res.json(audit.verifyChain());
+  }));
+
   router.get('/overview', (req, res) => {
     const cfg = configStore.load();
     res.json({
@@ -200,16 +220,30 @@ function buildHubRoutes() {
     return facades;
   }
 
+  function pendingPublicView(p) {
+    return {
+      sql: p.sql, purpose: p.purpose, risk: p.risk,
+      token: p.token, providerId: p.providerId,
+      providerName: p.providerName, expiresAt: p.tokenExpiresAt,
+      toolCallId: p.toolCallId,
+    };
+  }
+
   router.get('/chat/state', (req, res) => {
     const session = sessions.get(req.query.sessionId || 'main');
-    const pending = session.pending
-      ? {
-        sql: session.pending.sql, purpose: session.pending.purpose, risk: session.pending.risk,
-        token: session.pending.token, providerId: session.pending.providerId,
-        providerName: session.pending.providerName, expiresAt: session.pending.tokenExpiresAt,
-      }
-      : null;
-    res.json({ id: session.id, history: session.history, providerIds: session.providerIds, pending, turns: session.turns });
+    const pending = session.pending ? pendingPublicView(session.pending) : null;
+    const queue = session.pending
+      ? [pendingPublicView(session.pending), ...(session.pendingQueue || []).map(pendingPublicView)]
+      : [];
+    res.json({
+      id: session.id,
+      history: session.history,
+      providerIds: session.providerIds,
+      pending,
+      queue,
+      pendingCount: queue.length,
+      turns: session.turns,
+    });
   });
 
   router.post('/chat/reset', (req, res) => {
@@ -217,6 +251,52 @@ function buildHubRoutes() {
     sessions.reset(sessionId);
     res.json({ ok: true });
   });
+
+  // ---------- 会话树（批次 4）：查询 / resume 历史分支 / fork 新会话 ----------
+  router.get('/sessions', handler(async (_req, res) => {
+    res.json({ sessions: sessions.list() });
+  }));
+
+  router.get('/sessions/:sessionId/tree', handler(async (req, res) => {
+    const s = sessions.get(req.params.sessionId);
+    if (!s._tree) throw httpError(404, '会话尚未持久化');
+    res.json({ ...s._tree.describe({ includePayload: req.query.includePayload === '1' }), discardedTail: s._tree.discardedTail });
+  }));
+
+  router.get('/sessions/:sessionId/context', handler(async (req, res) => {
+    const s = sessions.get(req.params.sessionId);
+    res.json({
+      sessionId: s.id,
+      turns: s.turns,
+      history: s.history,
+      context: s._tree ? s._tree.contextMessages().messages : s.history,
+      pending: s.pending ? { sql: s.pending.sql, toolCallId: s.pending.toolCallId, token: s.pending.token } : null,
+    });
+  }));
+
+  router.post('/sessions/resume', handler(async (req, res) => {
+    const { sessionId = 'main', nodeId, targetSessionId } = req.body || {};
+    if (sessions.runningTurn(sessionId)) throw httpError(409, 'AI 正在处理该会话的请求，不能切换叶子');
+    try {
+      const s = sessions.resume(String(sessionId), nodeId ? String(nodeId) : null, {
+        targetSessionId: targetSessionId ? String(targetSessionId) : null,
+      });
+      res.json({ ok: true, sessionId: s.id, leafId: s._tree?.leafId || null, turns: s.turns, history: s.history, pending: Boolean(s.pending) });
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+  }));
+
+  router.post('/sessions/fork', handler(async (req, res) => {
+    const { sessionId = 'main', nodeId, targetSessionId, newSessionId } = req.body || {};
+    if (sessions.runningTurn(sessionId)) throw httpError(409, 'AI 正在处理该会话的请求，不能分叉');
+    try {
+      const s = sessions.fork(String(sessionId), nodeId ? String(nodeId) : null, targetSessionId || newSessionId);
+      res.json({ ok: true, sessionId: s.id, leafId: s._tree?.leafId || null, turns: s.turns, history: s.history });
+    } catch (e) {
+      throw httpError(400, e.message);
+    }
+  }));
 
   router.post('/chat', handler(async (req, res) => {
     const { sessionId = 'main', message, providerIds = [] } = req.body || {};
@@ -236,22 +316,63 @@ function buildHubRoutes() {
   }));
 
   router.post('/chat/confirm', handler(async (req, res) => {
-    const { sessionId = 'main', decision, token } = req.body || {};
-    if (!['approve', 'reject'].includes(decision)) throw httpError(400, 'decision 只能是 approve 或 reject');
+    const { sessionId = 'main', decision, token, items, remainingDecision } = req.body || {};
+    const hasBatch = Array.isArray(items) && items.length > 0;
+    if (!hasBatch && !['approve', 'reject'].includes(decision)) {
+      throw httpError(400, 'decision 只能是 approve 或 reject（或传 items 批量决策数组）');
+    }
     if (sessions.runningTurn(sessionId)) throw httpError(409, 'AI 正在处理上一轮请求');
     const session = sessions.get(sessionId);
     if (!session.pending) throw httpError(404, '没有待确认的写操作');
-    if (token && token !== session.pending.token) throw httpError(400, '确认令牌与待确认操作不匹配');
-    if (Date.now() > Date.parse(session.pending.tokenExpiresAt)) {
-      session.pending = null;
-      throw httpError(410, '确认已过期，请重新发起操作');
+
+    const allItems = [session.pending, ...(session.pendingQueue || [])];
+    const now = Date.now();
+
+    if (hasBatch) {
+      const allowedTokens = new Set(allItems.map((p) => p.token));
+      for (const it of items) {
+        if (!['approve', 'reject'].includes(it?.decision)) throw httpError(400, 'items 中每项 decision 只能是 approve 或 reject');
+        if (it.token && !allowedTokens.has(it.token)) throw httpError(400, '确认令牌与待确认队列不匹配');
+      }
+      for (const p of allItems) {
+        if (p.tokenExpiresAt && now > Date.parse(p.tokenExpiresAt)) {
+          throw httpError(410, `确认已过期（${p.sql.slice(0, 40)}），请重新发起操作`);
+        }
+      }
+    } else {
+      const target = token
+        ? allItems.find((p) => p.token === token)
+        : session.pending;
+      if (!target) throw httpError(400, '确认令牌与待确认操作不匹配');
+      if (target.tokenExpiresAt && now > Date.parse(target.tokenExpiresAt)) {
+        // 过期项从队列中移除；若队首过期则切换到下一项供继续确认
+        session.pendingQueue = (session.pendingQueue || []).filter((p) => p.token !== target.token);
+        if (target.token === session.pending.token) {
+          const next = session.pendingQueue.shift();
+          if (next) {
+            const answeredIds = new Set(session.pending.messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+            session.pending = { ...session.pending, ...next, messages: session.pending.messages };
+            void answeredIds;
+            throw httpError(410, '该确认已过期，队列已切换至下一项待确认操作');
+          }
+          session.pending = null;
+        }
+        throw httpError(410, '确认已过期，请重新发起操作');
+      }
     }
+    if (remainingDecision !== undefined && !['approve', 'reject'].includes(remainingDecision)) {
+      throw httpError(400, 'remainingDecision 只能是 approve 或 reject');
+    }
+
     const facades = manager.facades(session.providerIds);
     if (!facades.length) throw httpError(400, '数据源已断开，无法继续');
+    const resume = hasBatch
+      ? { items, remainingDecision: remainingDecision || null }
+      : { decision, token: token || session.pending.token, remainingDecision: remainingDecision || null };
     const turn = startTurn({
       sessions, events, runAgentTurn,
       sessionId, session, providers: facades,
-      resume: { decision, token: token || session.pending.token },
+      resume,
       channel: sessionId,
     });
     res.json({ turnId: turn.id, status: turn.status });
@@ -279,11 +400,27 @@ function buildHubRoutes() {
 
   // ---------------- SSE ----------------
   router.get('/events/:channel', (req, res) => {
-    events.stream(res, req.params.channel);
+    const lastId = req.headers['last-event-id'] ?? req.query.lastEventId ?? null;
+    events.stream(res, req.params.channel, { lastEventId: lastId });
   });
 
   router.get('/events', (req, res) => {
-    events.stream(res, req.query.channel || '*');
+    const lastId = req.headers['last-event-id'] ?? req.query.lastEventId ?? null;
+    events.stream(res, req.query.channel || '*', { lastEventId: lastId });
+  });
+
+  // 规范化协议契约单一事实源（JSON Schema）与轮次规范化事件查询
+  router.get('/protocol/schema', (_req, res) => {
+    res.json(PROTOCOL_SCHEMA);
+  });
+
+  router.get('/chat/turn/:id/events', (req, res) => {
+    const turn = sessions.getTurn(req.params.id);
+    if (!turn) throw httpError(404, '轮次不存在');
+    const list = (events.ring.get(turn.sessionId) || []).filter(
+      (e) => e.turnId === turn.id || (e.params && (e.params.turn?.id === turn.id || e.params.turnId === turn.id)),
+    );
+    res.json({ turnId: turn.id, threadId: turn.sessionId, events: list });
   });
 
   // ---------------- 模型与安全 ----------------

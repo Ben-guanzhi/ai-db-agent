@@ -59,4 +59,28 @@ async function maybeCompress({ history = [], llmCfg, callLLM }) {
   }
 }
 
-module.exports = { maybeCompress, pairCount, deterministicCompress, COMPRESS_AFTER_PAIRS };
+/**
+ * 批次 4（非破坏性会话树压缩）：只生成摘要文本，由调用方把摘要作为 `summary` 节点挂到树上。
+ * 绝不修改或删除原始消息节点。
+ */
+async function buildSummaryText({ history = [], llmCfg, callLLM }) {
+  const textMsgs = history.filter((m) => m.role === 'user' || m.role === 'assistant');
+  const det = deterministicCompress(textMsgs)[0].content.replace(/^【会话记忆】\s*/, '');
+  if (llmCfg?.provider === 'demo' || typeof callLLM !== 'function') return det;
+
+  const transcript = textMsgs
+    .map((m) => `${m.role === 'user' ? '用户' : '助手'}：${String(m.content || '').slice(0, 500)}`)
+    .join('\n');
+  try {
+    const reply = await callLLM([
+      { role: 'system', content: '你是会话记忆压缩器，只输出压缩后的纯文本记忆。' },
+      { role: 'user', content: prompts.render('memory', { history: transcript }) },
+    ]);
+    const text = String(reply?.content || '').trim();
+    return text ? text.slice(0, 600) : det;
+  } catch {
+    return det;
+  }
+}
+
+module.exports = { maybeCompress, buildSummaryText, pairCount, deterministicCompress, COMPRESS_AFTER_PAIRS, KEEP_TAIL };

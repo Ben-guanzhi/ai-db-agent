@@ -10,6 +10,7 @@ const { manager } = require('./registry/provider-manager');
 const { buildHubRoutes } = require('./api/hub-routes');
 const { buildEmbedRoutes } = require('./api/embed-routes');
 const events = require('./api/events').events;
+const { createReadonlyMcpServer } = require('./api/mcp-server');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -27,6 +28,30 @@ async function createApp() {
 
   app.use('/api', buildHubRoutes());
   app.use('/agent', buildEmbedRoutes());
+
+  // 只读 MCP Server 门面（Streamable HTTP 无状态模式，供 Claude / Cursor / 外部 Agent 挂载）
+  // 支持可选 MCP_HTTP_TOKEN（未配置时仅监听 127.0.0.1 本机回环访问）
+  const mcpServer = createReadonlyMcpServer({
+    manager,
+    token: process.env.MCP_HTTP_TOKEN || null,
+  });
+  app.post('/mcp', async (req, res) => {
+    if (!mcpServer.checkHttpAuth(req.headers)) {
+      res.set('WWW-Authenticate', 'Bearer');
+      return res.status(401).json({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: 需要有效的 Bearer token' } });
+    }
+    try {
+      const resp = await mcpServer.handleRaw(req.body);
+      if (resp === null || resp === undefined) return res.status(202).end();
+      return res.json(resp);
+    } catch (e) {
+      return res.status(500).json({ jsonrpc: '2.0', id: null, error: { code: -32603, message: String(e.message || e) } });
+    }
+  });
+  // Streamable HTTP GET 端点用于 SSE 长连接监听；本门面为无状态请求-响应模式，明确返回 405 符合 MCP 规范
+  app.get('/mcp', (_req, res) => {
+    res.status(405).json({ error: '本只读 MCP 端点为无状态 Streamable HTTP（请使用 POST /mcp 或 stdio 模式）' });
+  });
 
   // 健康检查（拓扑 B 客户端探测用）
   app.get('/health', (req, res) => {

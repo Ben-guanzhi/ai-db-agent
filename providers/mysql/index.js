@@ -43,12 +43,33 @@ async function testConnection(cfg) {
   }
 }
 
-async function execute(cfg, sql, readOnly) {
+async function execute(cfg, sql, readOnly, opts = {}) {
+  const signal = opts.signal;
   const pool = await makePool(cfg);
+  let aborted = false;
   try {
     const conn = await pool.getConnection();
+    let cancelConn = null;
+    const onAbort = () => {
+      if (aborted) return;
+      aborted = true;
+      // 通过独立连接发 KILL QUERY <threadId>：不终止会话本身，只终止当前正在跑的语句；
+      // 同时 destroy 原连接，防止它被归还连接池或继续卡住。
+      const tid = Number(conn.threadId);
+      (async () => {
+        try {
+          cancelConn = await pool.getConnection();
+          if (Number.isInteger(tid) && tid > 0) await cancelConn.query(`KILL QUERY ${tid}`);
+        } catch { /* 尽力取消 */ } finally {
+          try { cancelConn?.destroy(); } catch { /* ignore */ }
+          try { conn.destroy(); } catch { /* ignore */ }
+        }
+      })();
+    };
     try {
       if (readOnly) await conn.query('SET SESSION TRANSACTION READ ONLY');
+      if (signal?.aborted) { onAbort(); throw new Error('查询已被取消'); }
+      signal?.addEventListener('abort', onAbort, { once: true });
       const trimmed = String(sql).trim().replace(/;\s*$/, '');
       const isQuery = /^\s*(SELECT|WITH|SHOW|EXPLAIN|DESCRIBE|DESC|VALUES|TABLE)\b/i.test(trimmed);
       if (isQuery) {
@@ -60,7 +81,9 @@ async function execute(cfg, sql, readOnly) {
       const affected = result?.affectedRows ?? 0;
       return { rows: [], rowCount: affected, fields: [], changes: affected };
     } finally {
-      conn.release();
+      signal?.removeEventListener('abort', onAbort);
+      if (aborted) { try { conn.destroy(); } catch { /* ignore */ } }
+      else conn.release();
     }
   } finally {
     try { await pool.end(); } catch { /* ignore */ }
@@ -109,4 +132,5 @@ function create({ id, name, connection, mode, options = {}, guard = {}, confirm 
   return provider;
 }
 
-module.exports = { type: 'mysql', dialect, label, fields, create, driver: { testConnection, execute, getSchema } };
+const driver = { testConnection, execute, getSchema, cancellable: true };
+module.exports = { type: 'mysql', dialect, label, fields, create, driver };
